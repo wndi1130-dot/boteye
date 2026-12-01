@@ -180,3 +180,39 @@ fn anti_cloaking_equivalence_handles_korean_man_and_eok_scaling() {
     assert_eq!(proof.precision_pf, 1.0);
     assert_eq!(proof.recall_rf, 1.0);
 }
+
+#[test]
+fn catches_small_vite_style_empty_csr_shell_without_chrome() {
+    let vite_shell = br#"<!doctype html><html lang="en"><head><title>Vite SPA</title><script type="module" src="/assets/index.js"></script></head><body><div id="root"></div></body></html>"#;
+    let reg = reg();
+    let cfg = AuditConfig::default();
+    let mut scratch = WorkerScratch::new();
+    let rep = match audit_page(
+        &AuditInput {
+            url: "file:///dist/index.html",
+            target_path: "/index.html",
+            http_status: 200,
+            raw_html: vite_shell,
+            rendered_html: None,
+            robots_txt: None,
+            llms_txt_exists: None,
+            llms_txt_content_type: None,
+            response_x_robots_tag: None,
+            response_vary: None,
+            response_content_signal: None,
+        },
+        &reg,
+        &cfg,
+        &mut scratch,
+    ) {
+        Ok(r) => r,
+        Err(e) => panic!("audit failed: {e}"),
+    };
+
+    assert_eq!(rep.verdict, Verdict::Fail);
+    assert!(rep.metrics.csr_empty_shell_suspected);
+    assert!(
+        rep.failed_gates
+            .contains(&"G_NON_JS_VISIBILITY".to_string())
+    );
+}

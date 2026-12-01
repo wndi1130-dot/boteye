@@ -241,9 +241,11 @@ fn compute_extractability(
         (None, None, None)
     };
 
-    let csr_empty_shell_suspected = (raw_html_bytes > 2048
-        && raw_doc.clean_text_bytes < 256
-        && (!raw_doc.csr_root_markers.is_empty() || script_ratio > 0.65))
+    let csr_empty_shell_suspected = (!raw_doc.csr_root_markers.is_empty()
+        && raw_doc.clean_text_bytes < 64)
+        || (raw_html_bytes > 2048
+            && raw_doc.clean_text_bytes < 256
+            && (!raw_doc.csr_root_markers.is_empty() || script_ratio > 0.65))
         || (raw_html_bytes > 4096 && script_ratio > 0.85 && raw_doc.clean_text_bytes < 4096);
 
     let page_host = registered_host(url);
