@@ -5,6 +5,10 @@ inputs:
     description: "URL, HTML file, or static build directory (e.g. ./dist)"
     required: true
     default: "./dist"
+  expect:
+    description: "Optional newline-separated canary facts that MUST appear in raw non-JS HTML"
+    required: false
+    default: ""
   min-bvr:
     description: "Minimum Bot-Eye Visibility Ratio (0.0..=1.0)"
     required: false
@@ -27,8 +31,20 @@ runs:
 
     - name: Run boteye deterministic gate
       shell: bash
+      env:
+        BOTEYE_EXPECT: ${{ inputs.expect }}
       run: |
+        EXPECT_ARGS=()
+        if [ -n "${BOTEYE_EXPECT}" ]; then
+          while IFS= read -r line; do
+            trimmed="$(printf '%s' "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [ -n "$trimmed" ]; then
+              EXPECT_ARGS+=(--expect "$trimmed")
+            fi
+          done <<< "${BOTEYE_EXPECT}"
+        fi
         "${{ github.action_path }}/../target/release/boteye" check "${{ inputs.target }}" \
+          "${EXPECT_ARGS[@]}" \
           --min-bvr "${{ inputs.min-bvr }}" \
           --max-script-ratio "${{ inputs.max-script-ratio }}" \
           --format sarif \

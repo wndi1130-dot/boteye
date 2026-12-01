@@ -71,3 +71,17 @@ jobs:
 
           ./target/release/boteye registry > /dev/null
           rm -rf "$TMP_DIR"
+
+      - name: Validate shipped Agent Skills & Claude plugin manifests
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          for manifest in [".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"]:
+              data = json.loads(pathlib.Path(manifest).read_text(encoding="utf-8"))
+              assert data.get("name"), f"missing name in {manifest}"
+          for skill in ["skills/boteye-public-ship/SKILL.md", "skills/boteye-xray/SKILL.md"]:
+              txt = pathlib.Path(skill).read_text(encoding="utf-8")
+              assert txt.startswith("---\n") and "\nname:" in txt and "\ndescription:" in txt, f"bad frontmatter in {skill}"
+          print("All Agent Skills and plugin manifests validated OK.")
+          PY

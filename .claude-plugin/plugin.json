@@ -1,0 +1,23 @@
+{
+  "name": "boteye",
+  "version": "0.1.0",
+  "description": "Deterministic zero-unsafe Rust AI Crawler Reachability Gate, Multilingual Extractability Verifier, and GitHub Public Ship Skills (Claude Code / Antigravity / Codex).",
+  "author": {
+    "name": "wndi1130-dot",
+    "url": "https://github.com/wndi1130-dot"
+  },
+  "repository": "https://github.com/wndi1130-dot/boteye",
+  "license": "MIT",
+  "keywords": [
+    "geo",
+    "seo",
+    "ai-crawlers",
+    "rust",
+    "rlvr",
+    "mcp",
+    "github-pages",
+    "llms-txt",
+    "json-ld"
+  ],
+  "skills": "./skills/"
+}

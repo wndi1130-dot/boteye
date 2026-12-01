@@ -1,0 +1,16 @@
+{
+  "name": "boteye-marketplace",
+  "owner": {
+    "name": "wndi1130-dot",
+    "url": "https://github.com/wndi1130-dot"
+  },
+  "plugins": [
+    {
+      "name": "boteye",
+      "source": "./",
+      "description": "Deterministic AI crawler reachability gate & GitHub public-ship skills backed by the zero-unsafe Rust boteye CLI/MCP server.",
+      "version": "0.1.0",
+      "keywords": ["geo", "ai-crawlers", "rust", "rlvr", "github-pages"]
+    }
+  ]
+}
