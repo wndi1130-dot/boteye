@@ -140,10 +140,26 @@ mod tests {
             Some(r) => r,
             None => return,
         };
-        assert!(reg.crawlers.iter().any(|c| c.name == "OAI-SearchBot" && c.class.is_search_or_retrieval()));
-        assert!(reg.crawlers.iter().any(|c| c.name == "Claude-SearchBot" && c.class.is_search_or_retrieval()));
-        assert!(reg.crawlers.iter().any(|c| c.name == "GPTBot" && c.class.is_training()));
-        assert!(reg.crawlers.iter().any(|c| c.name == "ClaudeBot" && c.class.is_training()));
+        assert!(
+            reg.crawlers
+                .iter()
+                .any(|c| c.name == "OAI-SearchBot" && c.class.is_search_or_retrieval())
+        );
+        assert!(
+            reg.crawlers
+                .iter()
+                .any(|c| c.name == "Claude-SearchBot" && c.class.is_search_or_retrieval())
+        );
+        assert!(
+            reg.crawlers
+                .iter()
+                .any(|c| c.name == "GPTBot" && c.class.is_training())
+        );
+        assert!(
+            reg.crawlers
+                .iter()
+                .any(|c| c.name == "ClaudeBot" && c.class.is_training())
+        );
         let fresh = reg.check_staleness("2026-12-01").ok().unwrap_or_default();
         assert!(fresh.is_empty());
         let stale = reg.check_staleness("2027-04-01").ok().unwrap_or_default();

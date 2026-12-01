@@ -4,7 +4,9 @@ use boteye_core::arena::MAX_RAW_HTML_BYTES;
 use boteye_core::fact_atom::{extract_fact_atoms, prove_operational_equivalence};
 use boteye_core::robots::{AccessDecision, analyze_robots, pattern_matches};
 use boteye_core::sieve::{SieveError, sieve_html};
-use boteye_core::{AuditConfig, AuditInput, CrawlerRegistry, Verdict, WorkerScratch, audit_page, to_sarif};
+use boteye_core::{
+    AuditConfig, AuditInput, CrawlerRegistry, Verdict, WorkerScratch, audit_page, to_sarif,
+};
 
 fn reg() -> CrawlerRegistry {
     match CrawlerRegistry::embedded() {
@@ -91,7 +93,10 @@ fn rfc9309_wildcard_and_empty_disallow_semantics() {
         .search_and_retrieval_axis
         .iter()
         .find(|c| c.crawler == "OAI-SearchBot");
-    assert_eq!(oai.map(|c| c.decision), Some(AccessDecision::AllowedExplicit));
+    assert_eq!(
+        oai.map(|c| c.decision),
+        Some(AccessDecision::AllowedExplicit)
+    );
     assert!(res.blocked_search_bots.is_empty());
 }
 
@@ -118,7 +123,11 @@ fn detects_x_robots_tag_noindex_and_emits_valid_sarif_210() {
     };
     assert_eq!(rep.verdict, Verdict::Fail);
     assert!(rep.failed_gates.contains(&"G_INDEXABLE_META".to_string()));
-    assert!(rep.experimental.llms_txt_status.starts_with("spa_html_fallback"));
+    assert!(
+        rep.experimental
+            .llms_txt_status
+            .starts_with("spa_html_fallback")
+    );
 
     let sarif = to_sarif(&[rep]);
     assert_eq!(sarif["version"], "2.1.0");

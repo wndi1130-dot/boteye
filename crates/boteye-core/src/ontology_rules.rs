@@ -126,7 +126,10 @@ pub fn verified_ruleset_hash() -> Result<String, String> {
     let mut hasher = blake3::Hasher::new();
     for r in &rules {
         if !owners.insert(r.metric_owner) {
-            return Err(format!("I-Part violation: duplicate metric owner {}", r.metric_owner));
+            return Err(format!(
+                "I-Part violation: duplicate metric owner {}",
+                r.metric_owner
+            ));
         }
         hasher.update(r.id.as_bytes());
         hasher.update(b"|");

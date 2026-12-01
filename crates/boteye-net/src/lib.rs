@@ -26,7 +26,9 @@ pub enum FetchError {
     UnsupportedScheme(String),
     #[error("SSRF guard blocked private/loopback address {ip} for host {host}")]
     SsrfBlocked { host: String, ip: IpAddr },
-    #[error("Chesterton Fence C5: custom bot-UA probe requires explicit --i-own-this-domain confirmation")]
+    #[error(
+        "Chesterton Fence C5: custom bot-UA probe requires explicit --i-own-this-domain confirmation"
+    )]
     OwnershipGateRequired,
     #[error("payload exceeded post-decompression hard cap ({cap} bytes)")]
     PayloadTooLarge { cap: usize },
@@ -158,10 +160,12 @@ impl BoundedFetcher {
             return Ok(());
         }
         let port = url.port_or_known_default().unwrap_or(80);
-        let addrs = lookup_host((host, port)).await.map_err(|e| FetchError::Dns {
-            host: host.to_string(),
-            reason: e.to_string(),
-        })?;
+        let addrs = lookup_host((host, port))
+            .await
+            .map_err(|e| FetchError::Dns {
+                host: host.to_string(),
+                reason: e.to_string(),
+            })?;
         for sock in addrs {
             let ip = sock.ip();
             if is_disallowed_ip(ip) {
@@ -195,7 +199,10 @@ impl BoundedFetcher {
         let resp = self
             .client
             .get(url.clone())
-            .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+            .header(
+                reqwest::header::ACCEPT,
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+            )
             .send()
             .await?;
 
@@ -295,10 +302,7 @@ impl BoundedFetcher {
 
     async fn check_llms_txt(&self, origin: &str, final_url: &Url) -> (bool, Option<String>) {
         let mut candidates = vec![format!("{origin}/llms.txt")];
-        let mut segs = final_url
-            .path()
-            .split('/')
-            .filter(|s| !s.is_empty());
+        let mut segs = final_url.path().split('/').filter(|s| !s.is_empty());
         if let Some(first) = segs.next()
             && !first.contains('.')
         {
@@ -307,7 +311,8 @@ impl BoundedFetcher {
 
         for cand in candidates {
             if let Ok(u) = Url::parse(&cand)
-                && let Ok((200..=299, _, hdrs, bytes)) = self.get_bounded_bytes(&u, 256 * 1024).await
+                && let Ok((200..=299, _, hdrs, bytes)) =
+                    self.get_bounded_bytes(&u, 256 * 1024).await
             {
                 let ct = hdrs
                     .get(reqwest::header::CONTENT_TYPE)
@@ -389,7 +394,9 @@ pub async fn render_dom_via_chrome(url: &str, max_bytes: usize) -> Result<Vec<u8
 
     let output = tokio::time::timeout(Duration::from_secs(18), cmd.output())
         .await
-        .map_err(|_| FetchError::ChromeRender("Chrome headless render timed out (18s)".to_string()))?
+        .map_err(|_| {
+            FetchError::ChromeRender("Chrome headless render timed out (18s)".to_string())
+        })?
         .map_err(|e| FetchError::ChromeRender(e.to_string()))?;
 
     if !output.status.success() || output.stdout.is_empty() {
@@ -422,10 +429,20 @@ mod tests {
 
     #[test]
     fn ssrf_guard_identifies_private_and_loopback_ips() {
-        assert!(is_disallowed_ip(IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1))));
-        assert!(is_disallowed_ip(IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 5))));
-        assert!(is_disallowed_ip(IpAddr::V4(std::net::Ipv4Addr::new(169, 254, 169, 254))));
-        assert!(is_disallowed_ip(IpAddr::V4(std::net::Ipv4Addr::new(100, 64, 1, 1))));
-        assert!(!is_disallowed_ip(IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1))));
+        assert!(is_disallowed_ip(IpAddr::V4(std::net::Ipv4Addr::new(
+            127, 0, 0, 1
+        ))));
+        assert!(is_disallowed_ip(IpAddr::V4(std::net::Ipv4Addr::new(
+            10, 0, 0, 5
+        ))));
+        assert!(is_disallowed_ip(IpAddr::V4(std::net::Ipv4Addr::new(
+            169, 254, 169, 254
+        ))));
+        assert!(is_disallowed_ip(IpAddr::V4(std::net::Ipv4Addr::new(
+            100, 64, 1, 1
+        ))));
+        assert!(!is_disallowed_ip(IpAddr::V4(std::net::Ipv4Addr::new(
+            1, 1, 1, 1
+        ))));
     }
 }

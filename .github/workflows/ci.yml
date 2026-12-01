@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Rust Lint, Test & RLVR Gate Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (-D warnings, forbid unsafe)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run unit & RLVR invariant tests
+        run: cargo test --workspace
+
+      - name: Build release binary
+        run: cargo build --release -p boteye-cli
+
+      - name: Smoke-test deterministic CLI gates (PASS & fail-closed FAIL + SARIF)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          cat > "$TMP_DIR/pass.html" <<'EOF'
+          <!doctype html><html lang="en"><head>
+          <title>BotEye Smoke Fixture</title>
+          <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"BotEye Smoke Fixture"}</script>
+          </head><body><main><h1>BotEye Smoke Fixture</h1>
+          <p>Deterministic non-JS crawler reachability gate benchmark: latency 12 ms, accuracy 99.4%, 1,250 documents verified in 2026. Zero unsafe code and bounded streaming memory under 128 MiB ensure stable CI execution across multilingual pages.</p>
+          </main></body></html>
+          EOF
+
+          ./target/release/boteye check "$TMP_DIR/pass.html" \
+            --expect "BotEye Smoke Fixture" \
+            --format sarif \
+            --out "$TMP_DIR/boteye.sarif"
+          test -s "$TMP_DIR/boteye.sarif"
+
+          cat > "$TMP_DIR/fail_csr.html" <<'EOF'
+          <!doctype html><html><head><title>Empty SPA</title></head>
+          <body><div id="root"></div><script>window.__APP__ = "huge bundle placeholder";</script></body></html>
+          EOF
+
+          set +e
+          ./target/release/boteye check "$TMP_DIR/fail_csr.html" --format json > /dev/null
+          RC=$?
+          set -e
+          if [ "$RC" -ne 2 ]; then
+            echo "Expected exit code 2 for empty CSR shell, got $RC"
+            exit 1
+          fi
+
+          ./target/release/boteye registry > /dev/null
+          rm -rf "$TMP_DIR"

@@ -328,17 +328,20 @@ pub fn sieve_html(
                     }
                     Ok(())
                 }),
-                element!("nav, aside, footer, noscript, template, form, [role='navigation']", move |el| {
-                    let st_end = Rc::clone(&st_noise);
-                    if push_end_tag(el, move |_| {
-                        let mut st = st_end.borrow_mut();
-                        st.noise_depth = st.noise_depth.saturating_sub(1);
+                element!(
+                    "nav, aside, footer, noscript, template, form, [role='navigation']",
+                    move |el| {
+                        let st_end = Rc::clone(&st_noise);
+                        if push_end_tag(el, move |_| {
+                            let mut st = st_end.borrow_mut();
+                            st.noise_depth = st.noise_depth.saturating_sub(1);
+                            Ok(())
+                        }) {
+                            st_noise.borrow_mut().noise_depth += 1;
+                        }
                         Ok(())
-                    }) {
-                        st_noise.borrow_mut().noise_depth += 1;
                     }
-                    Ok(())
-                }),
+                ),
                 element!("[hidden], [aria-hidden='true'], [style]", move |el| {
                     let is_hidden = el.has_attribute("hidden")
                         || el
@@ -361,9 +364,8 @@ pub fn sieve_html(
                                 if looks_like_hidden_prompt_injection(&snippet) {
                                     let mut sc = sc_end.borrow_mut();
                                     if sc.hidden_suspicious_snippets.len() < 10 {
-                                        sc.hidden_suspicious_snippets.push(
-                                            snippet.chars().take(160).collect(),
-                                        );
+                                        sc.hidden_suspicious_snippets
+                                            .push(snippet.chars().take(160).collect());
                                     }
                                 }
                             }
@@ -672,7 +674,10 @@ pub fn sieve_html(
             }
             all_visible.push_str(text_slice);
 
-            if node.in_list || node.in_table_with_th || matches!(node.tag, SemanticTag::ListItem | SemanticTag::TableHeader) {
+            if node.in_list
+                || node.in_table_with_th
+                || matches!(node.tag, SemanticTag::ListItem | SemanticTag::TableHeader)
+            {
                 if !current_structured.is_empty() {
                     current_structured.push(' ');
                 }
@@ -749,7 +754,8 @@ mod tests {
               <p>2026년 6월 봇 비중은 57.5%입니다.</p>
             </main>
           </body>
-        </html>"#.as_bytes();
+        </html>"#
+            .as_bytes();
         let mut scratch = WorkerScratch::new();
         let doc = sieve_html(html, &mut scratch).ok();
         let Some(doc) = doc else { return };

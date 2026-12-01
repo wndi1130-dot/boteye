@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::arena::WorkerScratch;
 use crate::entity_graph::{EntityGraphAudit, audit_entity_graph};
 use crate::fact_atom::{
     FactAtom, char_bigram_overlap, compute_bvr, estimate_tokens_multilingual, extract_fact_atoms,
@@ -13,7 +14,6 @@ use crate::ontology_rules::verified_ruleset_hash;
 use crate::registry::{CrawlerRegistry, StaleCrawlerWarning};
 use crate::robots::{RobotsAnalysis, analyze_robots};
 use crate::sieve::{SieveError, SievedDocument, sieve_html};
-use crate::arena::WorkerScratch;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuditConfig {
@@ -149,9 +149,26 @@ fn round4(v: f64) -> f64 {
 fn starts_with_orphan_pronoun(sentence: &str) -> bool {
     let norm = normalize_text(sentence);
     let ko_ja_zh_prefixes = [
-        "이것은", "이것을", "이 기능은", "이 도구는", "이 방법은", "그것은", "그들은", "위 ", "위의 ", "앞서 ",
-        "これは", "それは", "これらは", "この機能は", "上記",
-        "这是", "它是", "这个", "这些", "上述",
+        "이것은",
+        "이것을",
+        "이 기능은",
+        "이 도구는",
+        "이 방법은",
+        "그것은",
+        "그들은",
+        "위 ",
+        "위의 ",
+        "앞서 ",
+        "これは",
+        "それは",
+        "これらは",
+        "この機能は",
+        "上記",
+        "这是",
+        "它是",
+        "这个",
+        "这些",
+        "上述",
     ];
     if ko_ja_zh_prefixes.iter().any(|p| norm.starts_with(p)) {
         return true;
@@ -207,14 +224,19 @@ fn compute_extractability(
     let (bvr, js_blind_loss_pct, js_gated_fact_ratio) = if let Some(rend) = rendered_doc {
         let ratio = compute_bvr(&raw_doc.visible_text, &rend.visible_text);
         let loss = (1.0 - ratio) * 100.0;
-        let rend_facts = extract_fact_atoms(&rend.visible_text, &rend.external_links, &rend.code_blocks);
+        let rend_facts =
+            extract_fact_atoms(&rend.visible_text, &rend.external_links, &rend.code_blocks);
         let gated_ratio = if rend_facts.is_empty() {
             0.0
         } else {
             let missing_in_raw = rend_facts.difference(&raw_facts).count();
             missing_in_raw as f64 / rend_facts.len() as f64
         };
-        (Some(round4(ratio)), Some(round4(loss)), Some(round4(gated_ratio)))
+        (
+            Some(round4(ratio)),
+            Some(round4(loss)),
+            Some(round4(gated_ratio)),
+        )
     } else {
         (None, None, None)
     };
@@ -392,7 +414,9 @@ pub fn audit_page(
 
     // Canary assertions (RLVR exact binary oracle)
     let raw_norm = normalize_text(&raw_doc.visible_text);
-    let rend_norm = rendered_doc.as_ref().map(|d| normalize_text(&d.visible_text));
+    let rend_norm = rendered_doc
+        .as_ref()
+        .map(|d| normalize_text(&d.visible_text));
     let mut canaries = Vec::with_capacity(config.expected_canaries.len());
     for exp in &config.expected_canaries {
         let needle = normalize_text(exp);
@@ -420,7 +444,10 @@ pub fn audit_page(
         evidence: if http_ok {
             Vec::new()
         } else {
-            vec![format!("Target returned HTTP {} to honest fetcher", input.http_status)]
+            vec![format!(
+                "Target returned HTTP {} to honest fetcher",
+                input.http_status
+            )]
         },
     });
 
@@ -440,7 +467,10 @@ pub fn audit_page(
     gates.push(GateResult {
         id: "G_ROBOTS_SEARCH_ACCESS".to_string(),
         passed: robots_pass,
-        observed: format!("{} search/retrieval bots blocked", robots.blocked_search_bots.len()),
+        observed: format!(
+            "{} search/retrieval bots blocked",
+            robots.blocked_search_bots.len()
+        ),
         threshold: "0 search/retrieval bots blocked".to_string(),
         evidence: robots_ev,
     });
@@ -450,7 +480,9 @@ pub fn audit_page(
     gates.push(GateResult {
         id: "G_INDEXABLE_META".to_string(),
         passed: noindex_hit.is_none(),
-        observed: noindex_hit.clone().unwrap_or_else(|| "indexable".to_string()),
+        observed: noindex_hit
+            .clone()
+            .unwrap_or_else(|| "indexable".to_string()),
         threshold: "no noindex directive".to_string(),
         evidence: noindex_hit.into_iter().collect(),
     });
@@ -477,12 +509,20 @@ pub fn audit_page(
         }
         (
             ok,
-            format!("BVR={:.1}%, script_ratio={:.1}%", bvr * 100.0, metrics.script_ratio * 100.0),
-            format!("BVR >= {:.1}% and no CSR empty shell", config.min_bvr * 100.0),
+            format!(
+                "BVR={:.1}%, script_ratio={:.1}%",
+                bvr * 100.0,
+                metrics.script_ratio * 100.0
+            ),
+            format!(
+                "BVR >= {:.1}% and no CSR empty shell",
+                config.min_bvr * 100.0
+            ),
             ev,
         )
     } else {
-        let script_fail = metrics.script_ratio > config.max_script_ratio && metrics.raw_html_bytes > 4096;
+        let script_fail =
+            metrics.script_ratio > config.max_script_ratio && metrics.raw_html_bytes > 4096;
         let tiny_fail = metrics.raw_html_bytes > 2048
             && metrics.clean_text_bytes < config.min_visible_bytes_if_large_html;
         let ok = !metrics.csr_empty_shell_suspected && !script_fail && !tiny_fail;
@@ -504,7 +544,9 @@ pub fn audit_page(
         } else if tiny_fail {
             ev.push(format!(
                 "Raw HTML is {}B but visible text is only {}B (< {}B)",
-                metrics.raw_html_bytes, metrics.clean_text_bytes, config.min_visible_bytes_if_large_html
+                metrics.raw_html_bytes,
+                metrics.clean_text_bytes,
+                config.min_visible_bytes_if_large_html
             ));
         }
         (
@@ -536,7 +578,10 @@ pub fn audit_page(
         .iter()
         .filter(|c| !c.found_in_raw)
         .map(|c| match c.found_in_rendered {
-            Some(true) => format!("JS-ONLY CANARY (invisible to non-JS bots): \"{}\"", c.expected),
+            Some(true) => format!(
+                "JS-ONLY CANARY (invisible to non-JS bots): \"{}\"",
+                c.expected
+            ),
             _ => format!("Missing canary fact in raw HTML: \"{}\"", c.expected),
         })
         .collect();
@@ -560,7 +605,9 @@ pub fn audit_page(
     }
     jsonld_issues.extend(entity_graph.type_conflicts.clone());
     for u in &entity_graph.ungrounded_literals {
-        jsonld_issues.push(format!("G8 ungrounded JSON-LD literal (not in visible text): {u}"));
+        jsonld_issues.push(format!(
+            "G8 ungrounded JSON-LD literal (not in visible text): {u}"
+        ));
     }
     for dep in &entity_graph.deprecated_types {
         jsonld_issues.push(format!("Deprecated Schema.org type: {dep}"));
@@ -583,7 +630,10 @@ pub fn audit_page(
     gates.push(GateResult {
         id: "G_NO_HIDDEN_INJECTION".to_string(),
         passed: inj_ok,
-        observed: format!("{} hidden prompt-injection snippets", raw_doc.hidden_injection_signals.len()),
+        observed: format!(
+            "{} hidden prompt-injection snippets",
+            raw_doc.hidden_injection_signals.len()
+        ),
         threshold: "0 hidden LLM prompt-injection snippets".to_string(),
         evidence: raw_doc.hidden_injection_signals.clone(),
     });

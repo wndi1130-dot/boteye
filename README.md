@@ -19,31 +19,47 @@
 
 ---
 
-## Live Empirical X-Ray Demo (Measured 2026-12-01)
+## Live Empirical Before/After Proof (Measured 2026-12-01)
+
+Real dogfooding test on [`univ-ai-models-atlas`](https://wndi1130-dot.github.io/univ-ai-models-atlas/) (210-model interactive catalog hosted on GitHub Pages) measured live with `boteye xray --render-chrome`:
+
+| Metric (Live GitHub Pages) | Before (`c03bae5`, CSR-only inline JSON) | After (`bd4ffc9`, SSR + external JS + JSON-LD + `llms.txt`) | Delta |
+|---|---:|---:|---:|
+| **RLVR Gate Verdict** | **`FAIL` (exit 2)** | **`PASS` (exit 0, 7/7 gates)** | Fixed |
+| **Bot-Eye Visibility Ratio (`BVR`)** | `3.5%` (`96.5%` JS-blind loss) | **`98.9%`** (`1.1%` JS-blind loss) | **+95.4 pp** |
+| **JS-Gated Facts** | `98.2%` hidden behind JS | **`0.0%`** hidden behind JS | **-98.2 pp** |
+| **Inline `<script>` Share** | `253,333 B` (`91.9%`) | **`1,488 B` (`0.6%`)** (JSON-LD only) | **-91.3 pp** |
+| **Clean Visible Text (non-JS)** | `2,281 B` (~498 tok) | **`56,938 B` (~12,357 tok)** | **24.9x** |
+| **Token Signal-to-Boilerplate (`SBR`)** | `0.7%` | **`21.0%`** | **30.0x** |
+| **Extracted FactAtoms** | `8` (`0.0%` structured table/list) | **`454`** (`97.3%` structured, `4.50/100tok` median) | **56.8x** |
+| **Entity Graph (`JSON-LD @graph`)** | `0` blocks | **`1` block (`3` nodes, `2` `sameAs`, `0` grounding errors)** | Grounded |
+| **`llms.txt` (`Experimental`, 0 gate weight)** | `absent (404)` | **`present` (`text/plain; charset=utf-8`, `14.6 KB`)** | Compiled from SSOT |
+
+> **Epistemic boundary:** This directly verifies **deterministic non-JS reachability, extractability, and entity grounding** (zero cloaking, zero human UI regression). Downstream AI search citation lift is a separate multi-day Difference-in-Differences (H2) experiment and is not claimed here.
 
 ```text
+# BEFORE (commit c03bae5)
 $ boteye xray https://wndi1130-dot.github.io/univ-ai-models-atlas/ --render-chrome --expect "KAIST" --expect "MIT" --expect "Stanford"
-
 === boteye X-Ray [FAIL] ===
-Target       : https://wndi1130-dot.github.io/univ-ai-models-atlas/ (HTTP 200)
-Title        : 대학·연구소 AI 모델 도감 — 2026.11 개정판
---------------------------------------------------------------------------
 [Payload]      Raw HTML: 275729 B | <script>: 253333 B (91.9%) | Clean Visible: 2281 B
 [Tokens]       Raw Est: ~68933 tok | Visible Est: ~498 tok | SBR(tok): 0.7%
 [Bot-Eye BVR]  3.5% visible without JS (JS-blind loss: 96.5%, JS-gated facts: 98.2%)
-[Robots Axis]  Search/Retrieval blocked: 0 (none) | Training blocked: 0 | CF Managed: false
 [Entity Graph] JSON-LD blocks: 0 (nodes: 0) | sameAs: 0 | grounding errors: 0
-[Experimental] llms.txt: absent (404) | <link rel=alternate md>: 0 | Vary:Accept: true
---------------------------------------------------------------------------
-RLVR Gates:
-  [PASS] G_HTTP_OK                observed: HTTP 200
-  [PASS] G_ROBOTS_SEARCH_ACCESS   observed: 0 search/retrieval bots blocked
-  [PASS] G_INDEXABLE_META         observed: indexable
+[Experimental] llms.txt: absent (404)
   [FAIL] G_NON_JS_VISIBILITY      observed: BVR=3.5%, script_ratio=91.9%
-         -> Non-JS Bot-Eye Visibility Ratio BVR=3.5% < 85.0% (JS-blind loss 96.5%)
-  [PASS] G_CANARY_FACTS           observed: 3/3 found in raw HTML
-  [PASS] G_JSONLD_GROUNDING       observed: 0 blocks (0 nodes), 0 issues
-  [PASS] G_NO_HIDDEN_INJECTION    observed: 0 hidden prompt-injection snippets
+
+# AFTER (commit bd4ffc9)
+$ boteye xray https://wndi1130-dot.github.io/univ-ai-models-atlas/ --render-chrome --expect "KAIST" --expect "MIT" --expect "Stanford" --expect "Chronos-2" --expect "KORMo-10B"
+=== boteye X-Ray [PASS] ===
+[Payload]      Raw HTML: 235064 B | <script>: 1488 B (0.6%) | Clean Visible: 56938 B
+[Tokens]       Raw Est: ~58766 tok | Visible Est: ~12357 tok | SBR(tok): 21.0%
+[Bot-Eye BVR]  98.9% visible without JS (JS-blind loss: 1.1%, JS-gated facts: 0.0%)
+[Extract]      Facts: 454 (FD median 4.50/100tok) | QSC(stat=318, quote=0, ext_domains=1) | AnswerFirst: 88% | OrphanH2: 0%
+[Entity Graph] JSON-LD blocks: 1 (nodes: 3) | sameAs: 2 | grounding errors: 0
+[Experimental] llms.txt: present (text/plain; charset=utf-8) | <link rel=alternate md>: 0 | Vary:Accept: true
+  [PASS] G_NON_JS_VISIBILITY      observed: BVR=98.9%, script_ratio=0.6%
+  [PASS] G_CANARY_FACTS           observed: 5/5 found in raw HTML
+  [PASS] G_JSONLD_GROUNDING       observed: 1 blocks (3 nodes), 0 issues
 ```
 
 Even **`https://contentsignals.org/`** (Cloudflare's own explainer site for AI Content Signals) measured **`BVR 0.0%` (`JS-blind loss: 100.0%`, `Clean Visible: 0 B`)** under `boteye xray --render-chrome`.
@@ -91,7 +107,7 @@ boteye mcp
 ### GitHub Actions Integration
 
 ```yaml
-- uses: ./action
+- uses: wndi1130-dot/boteye/action@main
   with:
     target: ./dist
     min-bvr: "0.85"

@@ -160,7 +160,11 @@ pub fn parse_robots_groups(content: &str) -> ParsedRobots {
                         let v_norm = v.trim().to_ascii_lowercase();
                         let valid_key = matches!(
                             k_norm.as_str(),
-                            "ai-train" | "search" | "ai-input" | "ai-retrieval" | "ai-personalization"
+                            "ai-train"
+                                | "search"
+                                | "ai-input"
+                                | "ai-retrieval"
+                                | "ai-personalization"
                         );
                         let valid_val = matches!(v_norm.as_str(), "yes" | "no");
                         if valid_key && valid_val {
@@ -342,7 +346,9 @@ pub fn analyze_robots(
                 .any(|g| g.user_agents.iter().any(|ua| ua == "*"));
             if has_wildcard {
                 match evaluate_rules_for_path(&wildcard_rules, &norm_path) {
-                    Some((RuleKind::Disallow, pat)) => (AccessDecision::BlockedByWildcard, Some(pat)),
+                    Some((RuleKind::Disallow, pat)) => {
+                        (AccessDecision::BlockedByWildcard, Some(pat))
+                    }
                     Some((RuleKind::Allow, pat)) => (AccessDecision::AllowedByWildcard, Some(pat)),
                     None => (AccessDecision::AllowedByWildcard, None),
                 }
@@ -431,7 +437,10 @@ Allow: /
         let res = analyze_robots(Some(robots), "/docs/start", &reg);
         assert!(res.blocked_training_bots.contains(&"GPTBot".to_string()));
         assert!(res.blocked_training_bots.contains(&"ClaudeBot".to_string()));
-        assert!(!res.blocked_search_bots.contains(&"OAI-SearchBot".to_string()));
+        assert!(
+            !res.blocked_search_bots
+                .contains(&"OAI-SearchBot".to_string())
+        );
     }
 
     #[test]
@@ -445,11 +454,20 @@ Disallow: /docs/public/secret$
         let reg = CrawlerRegistry::embedded().ok();
         let Some(reg) = reg else { return };
         let r1 = analyze_robots(Some(robots), "/docs/private", &reg);
-        assert!(r1.blocked_search_bots.contains(&"OAI-SearchBot".to_string()));
+        assert!(
+            r1.blocked_search_bots
+                .contains(&"OAI-SearchBot".to_string())
+        );
         let r2 = analyze_robots(Some(robots), "/docs/public/guide", &reg);
-        assert!(!r2.blocked_search_bots.contains(&"OAI-SearchBot".to_string()));
+        assert!(
+            !r2.blocked_search_bots
+                .contains(&"OAI-SearchBot".to_string())
+        );
         let r3 = analyze_robots(Some(robots), "/docs/public/secret", &reg);
-        assert!(r3.blocked_search_bots.contains(&"OAI-SearchBot".to_string()));
+        assert!(
+            r3.blocked_search_bots
+                .contains(&"OAI-SearchBot".to_string())
+        );
     }
 
     #[test]
@@ -466,7 +484,10 @@ Sitemap: https://example.com/sitemap.xml
         let Some(reg) = reg else { return };
         let res = analyze_robots(Some(robots), "/", &reg);
         assert!(res.cloudflare_managed_detected);
-        assert_eq!(res.content_signals.get("search").map(String::as_str), Some("yes"));
+        assert_eq!(
+            res.content_signals.get("search").map(String::as_str),
+            Some("yes")
+        );
         assert_eq!(res.sitemaps, vec!["https://example.com/sitemap.xml"]);
         assert!(!res.policy_conflicts.is_empty());
     }

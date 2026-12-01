@@ -609,7 +609,10 @@ async fn main() -> ExitCode {
                                 && fp
                                     .extension()
                                     .and_then(|e| e.to_str())
-                                    .map(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+                                    .map(|e| {
+                                        e.eq_ignore_ascii_case("html")
+                                            || e.eq_ignore_ascii_case("htm")
+                                    })
                                     .unwrap_or(false)
                         })
                         .collect();
@@ -782,7 +785,11 @@ async fn main() -> ExitCode {
                     }
                     if r.experimental.llms_txt_status.starts_with("present") {
                         summary.llms_txt_valid_sites += 1;
-                    } else if r.experimental.llms_txt_status.starts_with("spa_html_fallback") {
+                    } else if r
+                        .experimental
+                        .llms_txt_status
+                        .starts_with("spa_html_fallback")
+                    {
                         summary.llms_txt_spa_false_positive_sites += 1;
                     }
                 } else {

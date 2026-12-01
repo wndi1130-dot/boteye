@@ -256,7 +256,12 @@ mod tests {
                 {"@type": "Article", "@id": "https://ex.com/#art", "headline": "Secret Fake Discount 90%", "author": {"@id": "https://ex.com/#missing-author"}}
             ]
         }"#;
-        let audit = audit_entity_graph(&[block.to_string()], "Normal visible guide about Rust.", Some("Guide"), None);
+        let audit = audit_entity_graph(
+            &[block.to_string()],
+            "Normal visible guide about Rust.",
+            Some("Guide"),
+            None,
+        );
         assert_eq!(audit.dangling_refs, vec!["https://ex.com/#missing-author"]);
         assert_eq!(audit.ungrounded_literals.len(), 1);
     }

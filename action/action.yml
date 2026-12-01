@@ -23,7 +23,7 @@ runs:
   steps:
     - name: Build boteye CLI
       shell: bash
-      run: cargo build --release --manifest-path "${{ github.action_path }}/../Cargo.toml" -p boteye-cli
+      run: cargo build --release --manifest-path "${{ github.action_path }}/../Cargo.toml" --target-dir "${{ github.action_path }}/../target" -p boteye-cli
 
     - name: Run boteye deterministic gate
       shell: bash

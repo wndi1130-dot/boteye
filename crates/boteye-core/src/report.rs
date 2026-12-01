@@ -57,11 +57,11 @@ pub fn format_xray_text(report: &BotEyeReport) -> String {
         crate::metrics::Verdict::Fail => "FAIL",
     };
 
+    out.push_str(&format!("=== boteye X-Ray [{}] ===\n", verdict_tag));
     out.push_str(&format!(
-        "=== boteye X-Ray [{}] ===\n",
-        verdict_tag
+        "Target       : {} (HTTP {})\n",
+        report.url, report.http_status
     ));
-    out.push_str(&format!("Target       : {} (HTTP {})\n", report.url, report.http_status));
     if let Some(t) = &report.title {
         out.push_str(&format!("Title        : {t}\n"));
     }
@@ -94,7 +94,9 @@ pub fn format_xray_text(report: &BotEyeReport) -> String {
             report.metrics.js_gated_fact_ratio.unwrap_or(0.0) * 100.0
         ));
     } else if report.metrics.csr_empty_shell_suspected {
-        out.push_str("[Bot-Eye BVR]  CSR EMPTY SHELL SUSPECTED (pass --render-chrome for exact BVR)\n");
+        out.push_str(
+            "[Bot-Eye BVR]  CSR EMPTY SHELL SUSPECTED (pass --render-chrome for exact BVR)\n",
+        );
     }
     out.push_str(&format!(
         "[Extract]      Facts: {} (FD median {:.2}/100tok) | QSC(stat={}, quote={}, ext_domains={}) | AnswerFirst: {:.0}% | OrphanH2: {:.0}%\n",
@@ -134,7 +136,10 @@ pub fn format_xray_text(report: &BotEyeReport) -> String {
     out.push_str("RLVR Gates:\n");
     for g in &report.gates {
         let icon = if g.passed { "PASS" } else { "FAIL" };
-        out.push_str(&format!("  [{icon}] {:<24} observed: {}\n", g.id, g.observed));
+        out.push_str(&format!(
+            "  [{icon}] {:<24} observed: {}\n",
+            g.id, g.observed
+        ));
         for ev in &g.evidence {
             out.push_str(&format!("         -> {ev}\n"));
         }

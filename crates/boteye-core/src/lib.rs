@@ -91,7 +91,9 @@ mod tests {
             http_status: 200,
             raw_html: html,
             rendered_html: None,
-            robots_txt: Some("User-agent: GPTBot\nDisallow: /\nUser-agent: OAI-SearchBot\nAllow: /"),
+            robots_txt: Some(
+                "User-agent: GPTBot\nDisallow: /\nUser-agent: OAI-SearchBot\nAllow: /",
+            ),
             llms_txt_exists: Some(false),
             llms_txt_content_type: None,
             response_x_robots_tag: None,
@@ -134,7 +136,10 @@ mod tests {
         let rep = audit_page(&input, &reg, &cfg, &mut scratch).ok();
         let Some(rep) = rep else { return };
         assert_eq!(rep.verdict, Verdict::Fail);
-        assert!(rep.failed_gates.contains(&"G_NON_JS_VISIBILITY".to_string()));
+        assert!(
+            rep.failed_gates
+                .contains(&"G_NON_JS_VISIBILITY".to_string())
+        );
         assert!(rep.failed_gates.contains(&"G_CANARY_FACTS".to_string()));
         assert!(!rep.canaries[0].found_in_raw);
         assert_eq!(rep.canaries[0].found_in_rendered, Some(true));

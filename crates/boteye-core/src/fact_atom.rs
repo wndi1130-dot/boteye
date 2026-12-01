@@ -172,7 +172,9 @@ fn map_unit_and_scale(unit_raw: &str) -> Option<(UnitCanon, Decimal)> {
         "s" | "sec" | "secs" | "seconds" | "초" | "秒" => Some((UnitCanon::Seconds, one)),
         "ms" => Some((UnitCanon::Seconds, Decimal::new(1, 3))),
         "m" | "min" | "mins" | "minutes" | "분" | "分" => Some((UnitCanon::Minutes, one)),
-        "h" | "hr" | "hrs" | "hours" | "시간" | "時間" | "小时" => Some((UnitCanon::Hours, one)),
+        "h" | "hr" | "hrs" | "hours" | "시간" | "時間" | "小时" => {
+            Some((UnitCanon::Hours, one))
+        }
         "d" | "day" | "days" | "일" | "日" => Some((UnitCanon::Days, one)),
         "x" | "배" | "倍" | "times" => Some((UnitCanon::Multiplier, one)),
         "k" | "thousand" | "천" | "千" => Some((UnitCanon::Count, thousand)),
@@ -180,9 +182,8 @@ fn map_unit_and_scale(unit_raw: &str) -> Option<(UnitCanon, Decimal)> {
         "million" | "백만" => Some((UnitCanon::Count, million)),
         "억" | "億" | "亿" => Some((UnitCanon::Count, hundred_m)),
         "billion" | "십억" => Some((UnitCanon::Count, billion)),
-        "종" | "개" | "건" | "명" | "회" | "pages" | "users" | "models" | "sites" | "件" | "個" | "個所" | "名" | "種" | "种" | "个" => {
-            Some((UnitCanon::Count, one))
-        }
+        "종" | "개" | "건" | "명" | "회" | "pages" | "users" | "models" | "sites" | "件" | "個"
+        | "個所" | "名" | "種" | "种" | "个" => Some((UnitCanon::Count, one)),
         _ => None,
     }
 }
@@ -527,7 +528,8 @@ mod tests {
         let ko = "2026년 6월 자동화 트래픽은 57.5%를 기록했고 유료 플랜은 $165이다. 출처: https://cloudflare.com/report?utm_source=x";
         let en = "In June 2026 automated traffic reached 57.5% and paid plans cost $165. Source: https://cloudflare.com/report";
         let ja = "2026年6月、自動化トラフィックは57.5%に達し、有料プランは$165です。https://cloudflare.com/report";
-        let zh = "2026年6月自动化流量达到57.5%，付费方案为$165。来源：https://cloudflare.com/report";
+        let zh =
+            "2026年6月自动化流量达到57.5%，付费方案为$165。来源：https://cloudflare.com/report";
 
         let f_ko = extract_fact_atoms(ko, &[], &[]);
         let f_en = extract_fact_atoms(en, &[], &[]);
@@ -544,7 +546,8 @@ mod tests {
     fn anti_cloaking_rejects_phantom_number() {
         let src = extract_fact_atoms("Latency is 15ms on 2026-12-01.", &[], &[]);
         let clean = extract_fact_atoms("Latency: 15ms (2026-12-01)", &[], &[]);
-        let cloaked = extract_fact_atoms("Latency: 15ms (2026-12-01) and 99.9% guaranteed!", &[], &[]);
+        let cloaked =
+            extract_fact_atoms("Latency: 15ms (2026-12-01) and 99.9% guaranteed!", &[], &[]);
 
         assert!(prove_operational_equivalence(&src, &clean).passes_anti_cloaking);
         let bad = prove_operational_equivalence(&src, &cloaked);
