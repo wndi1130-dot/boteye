@@ -1,0 +1,18 @@
+[package]
+name = "boteye-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Memory-bounded async HTTP fetcher with SSRF protection, post-decompression hard cap, honest UA default, and optional external Chrome DOM capture."
+
+[lints]
+workspace = true
+
+[dependencies]
+boteye-core = { path = "../boteye-core" }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "stream", "http2"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "process", "io-util"] }
+url = "2"

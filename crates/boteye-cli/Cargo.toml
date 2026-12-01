@@ -1,0 +1,22 @@
+[package]
+name = "boteye-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Single static binary CLI & MCP server for deterministic AI crawler reachability and multilingual extractability gating."
+
+[[bin]]
+name = "boteye"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+boteye-core = { path = "../boteye-core" }
+boteye-net = { path = "../boteye-net" }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+walkdir = "2"

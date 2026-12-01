@@ -1,0 +1,64 @@
+# boteye H1 Empirical Benchmark Corpus (50 Public Dev/Docs/OSS/Static/Korean Tech Sites)
+# Polite honest-UA scan (no spoofing, robots.txt strictly simulated via RFC 9309, paced requests)
+
+# 1. User's own GitHub Pages projects (Dogfooding Baseline)
+https://wndi1130-dot.github.io/univ-ai-models-atlas/
+https://wndi1130-dot.github.io/blog/
+
+# 2. Agentic Web & AI Lab Docs
+https://contentsignals.org/
+https://llmstxt.org/
+https://docs.anthropic.com/en/docs/welcome
+https://developers.cloudflare.com/fundamentals/reference/markdown-for-agents/
+https://ai.google.dev/gemini-api/docs
+https://docs.perplexity.ai/
+https://docs.cursor.com/
+https://docs.mistral.ai/
+https://huggingface.co/docs
+https://modelcontextprotocol.io/introduction
+
+# 3. Web Frameworks & Static Site Generators
+https://nextjs.org/docs
+https://docs.astro.build/en/getting-started/
+https://vitepress.dev/guide/what-is-vitepress
+https://docusaurus.io/docs
+https://react.dev/learn
+https://vuejs.org/guide/introduction.html
+https://svelte.dev/docs/svelte/overview
+https://tailwindcss.com/docs/installation/using-vite
+https://angular.dev/overview
+https://remix.run/docs/en/main
+
+# 4. Systems, Languages & Rust Ecosystem
+https://www.rust-lang.org/
+https://doc.rust-lang.org/book/
+https://tokio.rs/tokio/tutorial
+https://docs.rs/lol_html/latest/lol_html/
+https://go.dev/doc/
+https://docs.python.org/3/
+https://www.typescriptlang.org/docs/
+https://ziglang.org/documentation/master/
+
+# 5. Developer Platforms, Cloud & Databases
+https://vercel.com/docs
+https://docs.github.com/en
+https://supabase.com/docs
+https://docs.stripe.com/api
+https://docs.docker.com/get-started/
+https://kubernetes.io/docs/home/
+https://www.postgresql.org/docs/current/
+https://redis.io/docs/latest/
+https://www.sqlite.org/docs.html
+https://fly.io/docs/
+https://docs.netlify.com/
+https://mintlify.com/docs/quickstart
+
+# 6. Korean Tech Engineering Blogs & Dev Docs (Multilingual CJK Verification)
+https://toss.tech/
+https://techblog.woowahan.com/
+https://d2.naver.com/home
+https://tech.kakao.com/
+https://engineering.linecorp.com/ko/blog
+https://pytorch.kr/
+https://developer.mozilla.org/ko/docs/Web/HTTP
+https://fastht.ml/

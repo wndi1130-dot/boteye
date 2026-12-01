@@ -1,0 +1,35 @@
+name: "boteye — AI Crawler Reachability Gate"
+description: "Deterministic zero-unsafe Rust CI gate verifying non-JS AI crawler visibility, robots.txt search/training separation, and JSON-LD grounding."
+inputs:
+  target:
+    description: "URL, HTML file, or static build directory (e.g. ./dist)"
+    required: true
+    default: "./dist"
+  min-bvr:
+    description: "Minimum Bot-Eye Visibility Ratio (0.0..=1.0)"
+    required: false
+    default: "0.85"
+  max-script-ratio:
+    description: "Maximum raw <script> ratio allowed (0.0..=1.0)"
+    required: false
+    default: "0.85"
+  sarif-out:
+    description: "Output path for SARIF 2.1.0 report"
+    required: false
+    default: "boteye.sarif"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Build boteye CLI
+      shell: bash
+      run: cargo build --release --manifest-path "${{ github.action_path }}/../Cargo.toml" -p boteye-cli
+
+    - name: Run boteye deterministic gate
+      shell: bash
+      run: |
+        "${{ github.action_path }}/../target/release/boteye" check "${{ inputs.target }}" \
+          --min-bvr "${{ inputs.min-bvr }}" \
+          --max-script-ratio "${{ inputs.max-script-ratio }}" \
+          --format sarif \
+          --out "${{ inputs.sarif-out }}"

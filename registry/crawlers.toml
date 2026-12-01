@@ -1,0 +1,156 @@
+# boteye Official AI & Search Crawler Registry
+# Every entry MUST carry a primary documentation source_url and verified_date (YYYY-MM-DD).
+# Entries older than 90 days emit a StaleRegistryWarning so the verifier never silently rots.
+
+schema_version = "1.0"
+ttl_days = 90
+
+# === Class A: Search Indexers (drive search indexing & source citations) ===
+
+[[crawlers]]
+name = "OAI-SearchBot"
+operator = "OpenAI"
+class = "search_indexer"
+executes_js = false
+purpose = "Indexes public web pages for ChatGPT Search citations; separate from GPTBot training."
+source_url = "https://platform.openai.com/docs/bots"
+verified_date = "2026-12-01"
+
+[[crawlers]]
+name = "Claude-SearchBot"
+operator = "Anthropic"
+class = "search_indexer"
+executes_js = false
+purpose = "Indexes web pages to improve Claude web search relevance and citations; separate from ClaudeBot training."
+source_url = "https://support.anthropic.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler"
+verified_date = "2026-12-01"
+
+[[crawlers]]
+name = "Googlebot"
+operator = "Google"
+class = "search_indexer"
+executes_js = true
+purpose = "Primary Google Search & AI Overviews indexing crawler (renders JS in second wave)."
+source_url = "https://developers.google.com/search/docs/crawling-indexing/overview-google-crawlers"
+verified_date = "2026-12-01"
+
+[[crawlers]]
+name = "Bingbot"
+operator = "Microsoft"
+class = "search_indexer"
+executes_js = true
+purpose = "Microsoft Bing Search and Copilot grounding index crawler."
+source_url = "https://www.bing.com/webmasters/help/which-crawlers-does-bing-use-8c184ec0"
+verified_date = "2026-12-01"
+
+[[crawlers]]
+name = "Applebot"
+operator = "Apple"
+class = "search_indexer"
+executes_js = true
+purpose = "Apple Search, Siri, and Spotlight web indexer."
+source_url = "https://support.apple.com/en-us/119829"
+verified_date = "2026-12-01"
+
+# === Class B: Live Retrieval Fetchers (user-triggered real-time grounding & citations) ===
+
+[[crawlers]]
+name = "ChatGPT-User"
+operator = "OpenAI"
+class = "live_fetcher"
+executes_js = false
+purpose = "Real-time fetch triggered when a ChatGPT user asks to read or cite a page."
+source_url = "https://platform.openai.com/docs/bots"
+verified_date = "2026-12-01"
+
+[[crawlers]]
+name = "Claude-User"
+operator = "Anthropic"
+class = "live_fetcher"
+executes_js = false
+purpose = "Real-time user-initiated page fetcher for Claude web search and URL reading."
+source_url = "https://support.anthropic.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler"
+verified_date = "2026-12-01"
+
+[[crawlers]]
+name = "PerplexityBot"
+operator = "Perplexity"
+class = "live_fetcher"
+executes_js = false
+purpose = "Perplexity AI search indexing and citation crawler."
+source_url = "https://docs.perplexity.ai/guides/bots"
+verified_date = "2026-12-01"
+
+[[crawlers]]
+name = "Perplexity-User"
+operator = "Perplexity"
+class = "live_fetcher"
+executes_js = false
+purpose = "User-initiated live fetcher for Perplexity answers."
+source_url = "https://docs.perplexity.ai/guides/bots"
+verified_date = "2026-12-01"
+
+# === Class C: Training Scrapers & Consent Tokens (separate from Search Exposure!) ===
+
+[[crawlers]]
+name = "GPTBot"
+operator = "OpenAI"
+class = "training_scraper"
+executes_js = false
+purpose = "Model training crawler for OpenAI foundation models. Blocking does NOT block ChatGPT Search."
+source_url = "https://platform.openai.com/docs/bots"
+verified_date = "2026-12-01"
+
+[[crawlers]]
+name = "ClaudeBot"
+operator = "Anthropic"
+class = "training_scraper"
+executes_js = false
+purpose = "Model training crawler for Anthropic models. Blocking does NOT block Claude-SearchBot."
+source_url = "https://support.anthropic.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler"
+verified_date = "2026-12-01"
+
+[[crawlers]]
+name = "Google-Extended"
+operator = "Google"
+class = "training_control_token"
+executes_js = false
+purpose = "Standalone robots.txt consent token for Gemini/Vertex AI training; does NOT affect Google Search rankings."
+source_url = "https://developers.google.com/search/docs/crawling-indexing/google-common-crawlers#google-extended"
+verified_date = "2026-12-01"
+
+[[crawlers]]
+name = "Applebot-Extended"
+operator = "Apple"
+class = "training_control_token"
+executes_js = false
+purpose = "Consent token controlling Apple Intelligence training; separate from Applebot Search."
+source_url = "https://support.apple.com/en-us/119829"
+verified_date = "2026-12-01"
+
+[[crawlers]]
+name = "CCBot"
+operator = "Common Crawl"
+class = "training_scraper"
+executes_js = false
+purpose = "Common Crawl open web archive widely used in LLM pretraining corpora."
+source_url = "https://commoncrawl.org/ccbot"
+verified_date = "2026-12-01"
+
+[[crawlers]]
+name = "Bytespider"
+operator = "ByteDance"
+class = "training_scraper"
+executes_js = false
+purpose = "ByteDance model training and AI product crawler."
+source_url = "https://zhanzhang.toutiao.com/"
+verified_date = "2026-12-01"
+
+[[crawlers]]
+name = "Meta-ExternalAgent"
+operator = "Meta"
+class = "training_scraper"
+executes_js = false
+purpose = "Meta AI training and indexing crawler."
+source_url = "https://developers.facebook.com/docs/sharing/webmasters/web-crawlers/"
+verified_date = "2026-12-01"
