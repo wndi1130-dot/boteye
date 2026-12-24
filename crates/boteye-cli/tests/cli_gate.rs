@@ -487,6 +487,23 @@ fn mcp_boteye_check_reports_fail_pass_and_error() {
             "params": { "name": "boteye_check", "arguments": { "target": target } }
         })
     };
+    let many_dir = root.join("many");
+    if let Err(e) = std::fs::create_dir_all(&many_dir) {
+        panic!("mkdir: {e}");
+    }
+    for i in 0..25 {
+        if let Err(e) = std::fs::write(many_dir.join(format!("{i:02}.html")), PASSING_HTML) {
+            panic!("write html: {e}");
+        }
+    }
+    if let Err(e) = std::fs::copy(blocked_dir.join("robots.txt"), many_dir.join("robots.txt")) {
+        panic!("copy robots: {e}");
+    }
+    let mistyped = |id: u32, key: &str, value: serde_json::Value| {
+        let mut req = call(id, &clean_dir.to_string_lossy());
+        req["params"]["arguments"][key] = value;
+        req
+    };
     let resps = mcp_exchange(
         &bin,
         &[
@@ -500,11 +517,24 @@ fn mcp_boteye_check_reports_fail_pass_and_error() {
                 "method": "tools/call",
                 "params": { "name": "boteye_check", "arguments": { "target": "" } }
             }),
+            mistyped(6, "min_bvr", "0.99".into()),
+            mistyped(7, "max_script_ratio", 1.5.into()),
+            mistyped(8, "expect", "one fact".into()),
+            call(9, &many_dir.to_string_lossy()),
         ],
     );
     let _ = std::fs::remove_dir_all(&root);
 
-    assert_eq!(resps.len(), 5, "expected 5 responses: {resps:?}");
+    assert_eq!(resps.len(), 9, "expected 9 responses: {resps:?}");
+    for refused in &resps[5..8] {
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    }
+    let many: serde_json::Value =
+        serde_json::from_str(&mcp_tool_call_text(&resps[8])).unwrap_or_default();
+    assert_eq!(many["failed_count"], 25);
+    assert_eq!(many["failed"].as_array().map(Vec::len), Some(20));
+    assert_eq!(many["reports"].as_array().map(Vec::len), Some(20));
+    assert_eq!(many["omitted_reports"], 5);
 
     let blocked_text = mcp_tool_call_text(&resps[0]);
     assert_ne!(resps[0]["result"]["isError"], true, "text={blocked_text}");

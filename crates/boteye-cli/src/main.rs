@@ -493,31 +493,26 @@ async fn run_mcp_check(id: &Value, args: &Value, registry: &CrawlerRegistry) -> 
     if target.trim().is_empty() {
         return invalid_params("`target` must not be empty".to_string());
     }
-    let expect: Vec<String> = args
-        .get("expect")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(ToString::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut cfg = AuditConfig {
-        expected_canaries: expect,
-        ..AuditConfig::default()
-    };
-    if let Some(v) = args.get("min_bvr").and_then(Value::as_f64) {
-        if let Err(e) = validate_threshold("min_bvr", v) {
-            return invalid_params(e);
-        }
-        cfg.min_bvr = v;
+    // A value of the wrong type is refused: ignoring it would run a weaker gate than asked for.
+    let mut cfg = AuditConfig::default();
+    if let Some(v) = args.get("expect") {
+        let Ok(expect) = serde_json::from_value(v.clone()) else {
+            return invalid_params("`expect` must be an array of strings".to_string());
+        };
+        cfg.expected_canaries = expect;
     }
-    if let Some(v) = args.get("max_script_ratio").and_then(Value::as_f64) {
-        if let Err(e) = validate_threshold("max_script_ratio", v) {
+    for (name, slot) in [
+        ("min_bvr", &mut cfg.min_bvr),
+        ("max_script_ratio", &mut cfg.max_script_ratio),
+    ] {
+        let Some(v) = args.get(name) else { continue };
+        let Some(v) = v.as_f64() else {
+            return invalid_params(format!("`{name}` must be a number"));
+        };
+        if let Err(e) = validate_threshold(name, v) {
             return invalid_params(e);
         }
-        cfg.max_script_ratio = v;
+        *slot = v;
     }
 
     // `allow_local` stays false: MCP callers never get the localhost/private-IP bypass.
@@ -543,19 +538,19 @@ async fn run_mcp_check(id: &Value, args: &Value, registry: &CrawlerRegistry) -> 
         .iter()
         .filter(|r| r.verdict != Verdict::Pass)
         .collect();
-    let omitted = failing.len().saturating_sub(MAX_INLINE_REPORTS);
-    let failed: Vec<Value> = failing
+    let inline = &failing[..failing.len().min(MAX_INLINE_REPORTS)];
+    let failed: Vec<Value> = inline
         .iter()
         .map(|r| json!({ "url": r.url, "failed_gates": r.failed_gates }))
         .collect();
-    let inline: Vec<&BotEyeReport> = failing.into_iter().take(MAX_INLINE_REPORTS).collect();
-    let verdict = if failed.is_empty() { "pass" } else { "fail" };
+    let verdict = if failing.is_empty() { "pass" } else { "fail" };
     let summary = json!({
         "verdict": verdict,
         "checked": reports.len(),
+        "failed_count": failing.len(),
         "failed": failed,
         "reports": inline,
-        "omitted_reports": omitted,
+        "omitted_reports": failing.len() - inline.len(),
     });
     match serde_json::to_string_pretty(&summary) {
         Ok(body) => json!({
