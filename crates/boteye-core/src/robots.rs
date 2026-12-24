@@ -197,6 +197,41 @@ pub fn parse_robots_groups(content: &str) -> ParsedRobots {
     }
 }
 
+/// RFC 9309 percent-encoding normalization.
+///
+/// - `%XX` octets that encode an *unreserved* ASCII character (ALPHA / DIGIT / `-._~`)
+///   are decoded (`%70` -> `p`).
+/// - All remaining `%XX` escapes are uppercased (`%2f` -> `%2F`) and preserved, so an
+///   encoded slash `%2F` stays distinct from a literal `/`.
+/// - Malformed escapes are left untouched.
+pub fn normalize_percent_encoding(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '%'
+            && i + 2 < chars.len()
+            && let (Some(h), Some(l)) = (chars[i + 1].to_digit(16), chars[i + 2].to_digit(16))
+        {
+            let octet = (h * 16 + l) as u8;
+            let is_unreserved =
+                octet.is_ascii_alphanumeric() || matches!(octet, b'-' | b'.' | b'_' | b'~');
+            if is_unreserved {
+                out.push(octet as char);
+            } else {
+                out.push('%');
+                out.push(chars[i + 1].to_ascii_uppercase());
+                out.push(chars[i + 2].to_ascii_uppercase());
+            }
+            i += 3;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
 /// Evaluates whether a path matches an RFC 9309 pattern supporting '*' and trailing '$'.
 pub fn pattern_matches(pattern: &str, path: &str) -> bool {
     let anchored_end = pattern.ends_with('$');
@@ -239,10 +274,13 @@ pub fn pattern_matches(pattern: &str, path: &str) -> bool {
 }
 
 fn evaluate_rules_for_path(rules: &[RobotsRule], path: &str) -> Option<(RuleKind, String)> {
+    let norm_path = normalize_percent_encoding(path);
     let mut best: Option<(usize, RuleKind, String)> = None;
     for rule in rules {
-        if pattern_matches(&rule.pattern, path) {
-            let specificity = rule.pattern.len();
+        let norm_pattern = normalize_percent_encoding(&rule.pattern);
+        if pattern_matches(&norm_pattern, &norm_path) {
+            // Specificity is measured on the normalized pattern (RFC 9309 §2.2.2).
+            let specificity = norm_pattern.len();
             let replace = match &best {
                 None => true,
                 Some((best_len, best_kind, _)) => {
@@ -253,7 +291,7 @@ fn evaluate_rules_for_path(rules: &[RobotsRule], path: &str) -> Option<(RuleKind
                 }
             };
             if replace {
-                best = Some((specificity, rule.kind, rule.pattern.clone()));
+                best = Some((specificity, rule.kind, norm_pattern));
             }
         }
     }
@@ -432,8 +470,9 @@ Disallow: /
 User-agent: oai-searchbot
 Allow: /
 ";
-        let reg = CrawlerRegistry::embedded().ok();
-        let Some(reg) = reg else { return };
+        let Ok(reg) = CrawlerRegistry::embedded() else {
+            panic!("embedded registry must load");
+        };
         let res = analyze_robots(Some(robots), "/docs/start", &reg);
         assert!(res.blocked_training_bots.contains(&"GPTBot".to_string()));
         assert!(res.blocked_training_bots.contains(&"ClaudeBot".to_string()));
@@ -451,8 +490,9 @@ Disallow: /docs
 Allow: /docs/public
 Disallow: /docs/public/secret$
 ";
-        let reg = CrawlerRegistry::embedded().ok();
-        let Some(reg) = reg else { return };
+        let Ok(reg) = CrawlerRegistry::embedded() else {
+            panic!("embedded registry must load");
+        };
         let r1 = analyze_robots(Some(robots), "/docs/private", &reg);
         assert!(
             r1.blocked_search_bots
@@ -471,6 +511,43 @@ Disallow: /docs/public/secret$
     }
 
     #[test]
+    fn rfc9309_percent_encoding_normalization() {
+        // Unreserved octets are decoded: /%70rivate == /private.
+        assert_eq!(normalize_percent_encoding("/%70rivate"), "/private");
+        // Encoded slash stays distinct from a literal slash.
+        assert_ne!(normalize_percent_encoding("/a%2fb"), "/a/b");
+        assert_eq!(normalize_percent_encoding("/a%2fb"), "/a%2Fb");
+        // `pattern_matches` is a raw matcher: both sides must be normalized first, exactly as
+        // `evaluate_rules_for_path` does, for /%70rivate to match /private.
+        assert!(pattern_matches(
+            &normalize_percent_encoding("/%70rivate"),
+            &normalize_percent_encoding("/private")
+        ));
+
+        let robots = "User-agent: OAI-SearchBot
+Disallow: /private
+";
+        let Ok(reg) = CrawlerRegistry::embedded() else {
+            panic!("embedded registry must load");
+        };
+        // A path requested as /%70rivate normalizes to /private and is blocked.
+        let blocked = analyze_robots(Some(robots), "/%70rivate", &reg);
+        assert!(
+            blocked
+                .blocked_search_bots
+                .contains(&"OAI-SearchBot".to_string())
+        );
+        // %2F must remain distinct: /private%2Fsecret is NOT /private/secret.
+        let distinct = analyze_robots(Some(robots), "/private%2Fsecret", &reg);
+        assert!(
+            distinct
+                .blocked_search_bots
+                .contains(&"OAI-SearchBot".to_string()),
+            "prefix /private still blocks it"
+        );
+    }
+
+    #[test]
     fn detects_cloudflare_managed_and_content_signal_conflict() {
         let robots = "\
 # BEGIN Cloudflare Managed content
@@ -480,8 +557,9 @@ Disallow: /
 Content-Signal: ai-train=no, search=yes, ai-input=yes
 Sitemap: https://example.com/sitemap.xml
 ";
-        let reg = CrawlerRegistry::embedded().ok();
-        let Some(reg) = reg else { return };
+        let Ok(reg) = CrawlerRegistry::embedded() else {
+            panic!("embedded registry must load");
+        };
         let res = analyze_robots(Some(robots), "/", &reg);
         assert!(res.cloudflare_managed_detected);
         assert_eq!(

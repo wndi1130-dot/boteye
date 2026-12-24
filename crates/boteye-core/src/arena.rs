@@ -65,7 +65,14 @@ pub struct ArenaNode {
 #[derive(Debug)]
 pub struct WorkerScratch {
     pub clean_buf: String,
+    /// Full page visible-text assembly buffer, reused across pages.
+    pub visible_buf: String,
     pub href_buf: String,
+    /// Text accumulated inside hidden (`display:none`/`aria-hidden`) elements for
+    /// prompt-injection analysis, reused across pages.
+    pub hidden_buf: String,
+    /// Current JSON-LD block accumulation buffer, reused across pages.
+    pub jsonld_buf: String,
     pub nodes: Vec<ArenaNode>,
     pub jsonld_blocks: Vec<String>,
     pub jsonld_bytes: usize,
@@ -82,7 +89,10 @@ impl WorkerScratch {
     pub fn new() -> Self {
         Self {
             clean_buf: String::with_capacity(64 * 1024),
+            visible_buf: String::with_capacity(64 * 1024),
             href_buf: String::with_capacity(8 * 1024),
+            hidden_buf: String::with_capacity(16 * 1024),
+            jsonld_buf: String::with_capacity(8 * 1024),
             nodes: Vec::with_capacity(512),
             jsonld_blocks: Vec::with_capacity(4),
             jsonld_bytes: 0,
@@ -92,7 +102,10 @@ impl WorkerScratch {
 
     pub fn reset_for_next_page(&mut self) {
         self.clean_buf.clear();
+        self.visible_buf.clear();
         self.href_buf.clear();
+        self.hidden_buf.clear();
+        self.jsonld_buf.clear();
         self.nodes.clear();
         self.jsonld_blocks.clear();
         self.jsonld_bytes = 0;

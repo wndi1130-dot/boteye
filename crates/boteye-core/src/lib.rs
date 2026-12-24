@@ -11,7 +11,10 @@ pub mod robots;
 pub mod sieve;
 
 pub use arena::WorkerScratch;
-pub use metrics::{AuditConfig, AuditInput, BotEyeReport, Verdict, audit_page};
+pub use metrics::{
+    AuditConfig, AuditError, AuditInput, BotEyeReport, Diagnostics, RobotsFetchOutcome, Verdict,
+    audit_page,
+};
 pub use registry::CrawlerRegistry;
 pub use report::{format_xray_text, to_sarif};
 
@@ -41,8 +44,9 @@ mod tests {
             <p>2026年6月自动化流量达到57.5%，付费工具为$165。来源为<a href="https://cloudflare.com/report">Cloudflare</a>。</p>
         </main></body></html>"#.as_bytes();
 
-        let reg = CrawlerRegistry::embedded().ok();
-        let Some(reg) = reg else { return };
+        let Ok(reg) = CrawlerRegistry::embedded() else {
+            panic!("embedded registry must load");
+        };
         let cfg = AuditConfig::default();
         let mut scratch = WorkerScratch::new();
 
@@ -60,10 +64,11 @@ mod tests {
                 response_x_robots_tag: None,
                 response_vary: None,
                 response_content_signal: None,
+                robots_status: RobotsFetchOutcome::FetchedOrOptional,
             };
-            if let Ok(r) = audit_page(&input, &reg, &cfg, &mut scratch) {
-                reports.push(r);
-            }
+            let rep = audit_page(&input, &reg, &cfg, &mut scratch)
+                .unwrap_or_else(|e| panic!("audit should succeed: {e}"));
+            reports.push(rep);
         }
         assert_eq!(reports.len(), 4);
         let base_atoms = reports[0].metrics.total_fact_atoms;
@@ -80,8 +85,9 @@ mod tests {
     #[test]
     fn byte_exact_determinism_across_runs() {
         let html = br#"<html><head><title>Test</title></head><body><main><h1>Title</h1><p>Latency 15ms on 2026-12-01.</p></main></body></html>"#;
-        let reg = CrawlerRegistry::embedded().ok();
-        let Some(reg) = reg else { return };
+        let Ok(reg) = CrawlerRegistry::embedded() else {
+            panic!("embedded registry must load");
+        };
         let cfg = AuditConfig::default();
         let mut s1 = WorkerScratch::new();
         let mut s2 = WorkerScratch::new();
@@ -99,12 +105,16 @@ mod tests {
             response_x_robots_tag: None,
             response_vary: None,
             response_content_signal: None,
+            robots_status: RobotsFetchOutcome::FetchedOrOptional,
         };
-        let r1 = audit_page(&input, &reg, &cfg, &mut s1).ok();
-        let r2 = audit_page(&input, &reg, &cfg, &mut s2).ok();
-        let j1 = serde_json::to_string(&r1).ok();
-        let j2 = serde_json::to_string(&r2).ok();
-        assert!(j1.is_some());
+        let r1 = audit_page(&input, &reg, &cfg, &mut s1)
+            .unwrap_or_else(|e| panic!("audit should succeed: {e}"));
+        let r2 = audit_page(&input, &reg, &cfg, &mut s2)
+            .unwrap_or_else(|e| panic!("audit should succeed: {e}"));
+        let j1 =
+            serde_json::to_string(&r1).unwrap_or_else(|e| panic!("serialize should succeed: {e}"));
+        let j2 =
+            serde_json::to_string(&r2).unwrap_or_else(|e| panic!("serialize should succeed: {e}"));
         assert_eq!(j1, j2);
     }
 
@@ -113,8 +123,9 @@ mod tests {
     fn detects_csr_empty_shell_and_js_only_canary() {
         let raw_spa = br#"<html><head><title>Atlas</title><script>var data = [1,2,3];</script></head><body><div id="root">Loading...</div></body></html>"#;
         let rendered_spa = br#"<html><head><title>Atlas</title></head><body><main><h1>Open Source AI Atlas</h1><p>210 university models benchmarked in 2026-11.</p></main></body></html>"#;
-        let reg = CrawlerRegistry::embedded().ok();
-        let Some(reg) = reg else { return };
+        let Ok(reg) = CrawlerRegistry::embedded() else {
+            panic!("embedded registry must load");
+        };
         let cfg = AuditConfig {
             expected_canaries: vec!["210 university models".to_string()],
             ..AuditConfig::default()
@@ -132,9 +143,10 @@ mod tests {
             response_x_robots_tag: None,
             response_vary: None,
             response_content_signal: None,
+            robots_status: RobotsFetchOutcome::FetchedOrOptional,
         };
-        let rep = audit_page(&input, &reg, &cfg, &mut scratch).ok();
-        let Some(rep) = rep else { return };
+        let rep = audit_page(&input, &reg, &cfg, &mut scratch)
+            .unwrap_or_else(|e| panic!("audit should succeed: {e}"));
         assert_eq!(rep.verdict, Verdict::Fail);
         assert!(
             rep.failed_gates

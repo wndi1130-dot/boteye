@@ -7,10 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use boteye_core::{
-    AuditConfig, AuditInput, BotEyeReport, CrawlerRegistry, Verdict, WorkerScratch, audit_page,
-    format_xray_text, to_sarif,
+    AuditConfig, AuditInput, BotEyeReport, CrawlerRegistry, RobotsFetchOutcome, Verdict,
+    WorkerScratch, audit_page, format_xray_text, to_sarif,
 };
-use boteye_net::{BoundedFetcher, FetchConfig};
+use boteye_net::{BoundedFetcher, FetchConfig, RobotsFetchStatus};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -120,6 +120,9 @@ enum Commands {
         /// Reference ISO date (YYYY-MM-DD)
         #[arg(long, default_value = "2026-12-01")]
         ref_date: String,
+        /// Exit non-zero when any target fails or any task panics (`P2-10`)
+        #[arg(long)]
+        strict: bool,
     },
     /// Inspect verified official AI crawler registry and 90-day TTL freshness
     Registry {
@@ -135,6 +138,9 @@ struct BatchItem {
     url: String,
     ok: bool,
     error: Option<String>,
+    /// True when the worker task panicked or was cancelled (`P2-07`), distinct from a fetch error.
+    #[serde(default)]
+    panicked: bool,
     report: Option<BotEyeReport>,
 }
 
@@ -170,8 +176,47 @@ fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Validates a probability-like CLI threshold (`P2-08`): must be finite and within 0..=1.
+fn validate_threshold(flag: &str, v: f64) -> Result<(), String> {
+    if (0.0..=1.0).contains(&v) && v.is_finite() {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid {flag}={v}: must be a finite number in 0.0..=1.0"
+        ))
+    }
+}
+
+/// Maps the transport-level robots outcome onto the Sans-I/O core enum (`P1-04`).
+fn map_robots_status(status: &RobotsFetchStatus) -> RobotsFetchOutcome {
+    match status {
+        RobotsFetchStatus::Fetched => RobotsFetchOutcome::FetchedOrOptional,
+        RobotsFetchStatus::Absent => RobotsFetchOutcome::Absent,
+        RobotsFetchStatus::Unavailable(_) => RobotsFetchOutcome::Unavailable,
+    }
+}
+
+/// Converts a local OS path into a URL-style, site-relative path (`P1-19`).
+/// `base` is the directory the URL space is rooted at; when `path` is not under `base`
+/// (single-file mode) the file name alone is used. Always `/`-separated.
+fn site_relative_path(path: &Path, base: Option<&Path>) -> String {
+    let rel = match base {
+        Some(b) => path.strip_prefix(b).unwrap_or(path),
+        None => path.file_name().map(Path::new).unwrap_or(path),
+    };
+    let joined: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(seg) => Some(seg.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    format!("/{}", joined.join("/"))
+}
+
 fn audit_local_file(
     path: &Path,
+    base_dir: Option<&Path>,
     robots_txt: Option<&str>,
     registry: &CrawlerRegistry,
     cfg: &AuditConfig,
@@ -180,9 +225,10 @@ fn audit_local_file(
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let path_str = path.to_string_lossy().replace('\\', "/");
     let url = format!("file:///{path_str}");
+    let target_path = site_relative_path(path, base_dir);
     let input = AuditInput {
         url: &url,
-        target_path: &format!("/{path_str}"),
+        target_path: &target_path,
         http_status: 200,
         raw_html: &bytes,
         rendered_html: None,
@@ -192,6 +238,7 @@ fn audit_local_file(
         response_x_robots_tag: None,
         response_vary: None,
         response_content_signal: None,
+        robots_status: RobotsFetchOutcome::FetchedOrOptional,
     };
     audit_page(&input, registry, cfg, scratch).map_err(|e| e.to_string())
 }
@@ -220,6 +267,7 @@ async fn audit_url_target(
         response_x_robots_tag: bundle.response_x_robots_tag.as_deref(),
         response_vary: bundle.response_vary.as_deref(),
         response_content_signal: bundle.response_content_signal.as_deref(),
+        robots_status: map_robots_status(&bundle.robots_status),
     };
     audit_page(&input, registry, cfg, &mut scratch).map_err(|e| e.to_string())
 }
@@ -343,12 +391,37 @@ async fn run_mcp_stdio(registry: CrawlerRegistry) -> ExitCode {
     };
 
     for line_res in stdin.lock().lines() {
-        let Ok(line) = line_res else { break };
+        let line = match line_res {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("mcp stdin read error: {e}");
+                return ExitCode::from(1);
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }
-        let Ok(req) = serde_json::from_str::<Value>(&line) else {
-            continue;
+        let req = match serde_json::from_str::<Value>(&line) {
+            Ok(r) => r,
+            Err(e) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("parse error: {e}") }
+                });
+                let text = match serde_json::to_string(&err_resp) {
+                    Ok(t) => t,
+                    Err(se) => {
+                        eprintln!("mcp error serialization failed: {se}");
+                        return ExitCode::from(1);
+                    }
+                };
+                if let Err(we) = writeln!(stdout, "{text}").and_then(|()| stdout.flush()) {
+                    eprintln!("mcp stdout write error: {we}");
+                    return ExitCode::from(1);
+                }
+                continue;
+            }
         };
         let id = req.get("id").cloned().unwrap_or(Value::Null);
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
@@ -413,17 +486,27 @@ async fn run_mcp_stdio(registry: CrawlerRegistry) -> ExitCode {
                         audit_url_target(target, &fetcher, &registry, &cfg, render_chrome).await
                     } else {
                         let mut scratch = WorkerScratch::new();
-                        audit_local_file(Path::new(target), None, &registry, &cfg, &mut scratch)
+                        audit_local_file(
+                            Path::new(target),
+                            None,
+                            None,
+                            &registry,
+                            &cfg,
+                            &mut scratch,
+                        )
                     };
                     match res {
-                        Ok(rep) => {
-                            let body = serde_json::to_string_pretty(&rep).unwrap_or_default();
-                            Some(json!({
+                        Ok(rep) => match serde_json::to_string_pretty(&rep) {
+                            Ok(body) => Some(json!({
                                 "jsonrpc": "2.0",
                                 "id": id,
                                 "result": { "content": [{ "type": "text", "text": body }] }
-                            }))
-                        }
+                            })),
+                            Err(e) => {
+                                eprintln!("mcp report serialization failed: {e}");
+                                return ExitCode::from(1);
+                            }
+                        },
                         Err(e) => Some(json!({
                             "jsonrpc": "2.0",
                             "id": id,
@@ -445,11 +528,18 @@ async fn run_mcp_stdio(registry: CrawlerRegistry) -> ExitCode {
             })),
         };
 
-        if let Some(payload) = resp
-            && let Ok(text) = serde_json::to_string(&payload)
-        {
-            let _ = writeln!(stdout, "{text}");
-            let _ = stdout.flush();
+        if let Some(payload) = resp {
+            let text = match serde_json::to_string(&payload) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("mcp response serialization failed: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            if let Err(e) = writeln!(stdout, "{text}").and_then(|()| stdout.flush()) {
+                eprintln!("mcp stdout write error: {e}");
+                return ExitCode::from(1);
+            }
         }
     }
     ExitCode::SUCCESS
@@ -468,7 +558,13 @@ async fn main() -> ExitCode {
 
     match cli.command {
         Commands::Registry { ref_date } => {
-            let stale = registry.check_staleness(&ref_date).unwrap_or_default();
+            let stale = match registry.check_staleness(&ref_date) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: invalid --ref-date {ref_date:?}: {e}");
+                    return ExitCode::from(1);
+                }
+            };
             println!(
                 "boteye Official Crawler Registry (schema {}, TTL {}d, ref_date={})",
                 registry.schema_version, registry.ttl_days, ref_date
@@ -503,6 +599,16 @@ async fn main() -> ExitCode {
             probe_ua,
             allow_local,
         } => {
+            if let Err(e) = validate_threshold("--min-bvr", min_bvr)
+                .and_then(|()| validate_threshold("--max-script-ratio", max_script_ratio))
+            {
+                eprintln!("error: {e}");
+                return ExitCode::from(1);
+            }
+            if let Err(e) = registry.check_staleness(&ref_date) {
+                eprintln!("error: invalid --ref-date {ref_date:?}: {e}");
+                return ExitCode::from(1);
+            }
             let cfg = AuditConfig {
                 reference_date: ref_date,
                 min_bvr,
@@ -533,7 +639,14 @@ async fn main() -> ExitCode {
                 }
             } else {
                 let mut scratch = WorkerScratch::new();
-                match audit_local_file(Path::new(&target), None, &registry, &cfg, &mut scratch) {
+                match audit_local_file(
+                    Path::new(&target),
+                    None,
+                    None,
+                    &registry,
+                    &cfg,
+                    &mut scratch,
+                ) {
                     Ok(r) => r,
                     Err(e) => {
                         eprintln!("error: {e}");
@@ -567,6 +680,16 @@ async fn main() -> ExitCode {
             ref_date,
             allow_local,
         } => {
+            if let Err(e) = validate_threshold("--min-bvr", min_bvr)
+                .and_then(|()| validate_threshold("--max-script-ratio", max_script_ratio))
+            {
+                eprintln!("error: {e}");
+                return ExitCode::from(1);
+            }
+            if let Err(e) = registry.check_staleness(&ref_date) {
+                eprintln!("error: invalid --ref-date {ref_date:?}: {e}");
+                return ExitCode::from(1);
+            }
             let cfg = AuditConfig {
                 reference_date: ref_date,
                 min_bvr,
@@ -599,28 +722,51 @@ async fn main() -> ExitCode {
                 let mut scratch = WorkerScratch::new();
                 if p.is_dir() {
                     let robots_path = p.join("robots.txt");
-                    let robots_str = std::fs::read_to_string(&robots_path).ok();
-                    let mut html_files: Vec<PathBuf> = WalkDir::new(p)
-                        .into_iter()
-                        .filter_map(Result::ok)
-                        .map(|e| e.into_path())
-                        .filter(|fp| {
-                            fp.is_file()
-                                && fp
-                                    .extension()
-                                    .and_then(|e| e.to_str())
-                                    .map(|e| {
-                                        e.eq_ignore_ascii_case("html")
-                                            || e.eq_ignore_ascii_case("htm")
-                                    })
-                                    .unwrap_or(false)
-                        })
-                        .collect();
+                    // A missing robots.txt is optional (allow-all); any *other* I/O
+                    // or UTF-8 error (permission denied, corrupt encoding) must abort
+                    // instead of being masked as "no robots.txt".
+                    let robots_str = match std::fs::read_to_string(&robots_path) {
+                        Ok(s) => Some(s),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                        Err(e) => {
+                            eprintln!("error reading {}: {e}", robots_path.display());
+                            return ExitCode::from(1);
+                        }
+                    };
+                    let mut html_files: Vec<PathBuf> = Vec::new();
+                    // P1-20: traversal errors must propagate instead of being silently dropped.
+                    for entry in WalkDir::new(p) {
+                        let entry = match entry {
+                            Ok(e) => e,
+                            Err(e) => {
+                                eprintln!("error walking {}: {e}", p.display());
+                                return ExitCode::from(1);
+                            }
+                        };
+                        let fp = entry.into_path();
+                        let is_html = fp.is_file()
+                            && fp
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .map(|e| {
+                                    e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm")
+                                })
+                                .unwrap_or(false);
+                        if is_html {
+                            html_files.push(fp);
+                        }
+                    }
+                    // P1-21: zero HTML files is an operator error, never a vacuous pass.
+                    if html_files.is_empty() {
+                        eprintln!("error: no .html/.htm files found under {}", p.display());
+                        return ExitCode::from(1);
+                    }
                     // Deterministic lexical ordering
                     html_files.sort();
                     for fp in html_files {
                         match audit_local_file(
                             &fp,
+                            Some(p),
                             robots_str.as_deref(),
                             &registry,
                             &cfg,
@@ -634,7 +780,7 @@ async fn main() -> ExitCode {
                         }
                     }
                 } else {
-                    match audit_local_file(p, None, &registry, &cfg, &mut scratch) {
+                    match audit_local_file(p, None, None, &registry, &cfg, &mut scratch) {
                         Ok(r) => reports.push(r),
                         Err(e) => {
                             eprintln!("error: {e}");
@@ -644,6 +790,10 @@ async fn main() -> ExitCode {
                 }
             }
 
+            if reports.is_empty() {
+                eprintln!("error: no pages audited; refusing to exit 0 vacuously");
+                return ExitCode::from(1);
+            }
             let all_passed = reports.iter().all(|r| r.verdict == Verdict::Pass);
             let rendered = match render_output(&reports, format) {
                 Ok(s) => s,
@@ -675,7 +825,12 @@ async fn main() -> ExitCode {
             delay_ms,
             render_chrome,
             ref_date,
+            strict,
         } => {
+            if let Err(e) = registry.check_staleness(&ref_date) {
+                eprintln!("error: invalid --ref-date {ref_date:?}: {e}");
+                return ExitCode::from(1);
+            }
             let raw = match std::fs::read_to_string(&urls_file) {
                 Ok(s) => s,
                 Err(e) => {
@@ -718,29 +873,46 @@ async fn main() -> ExitCode {
                 let r = Arc::clone(&reg_arc);
                 let c = Arc::clone(&cfg_arc);
                 let s = Arc::clone(&sem);
-                handles.push(tokio::spawn(async move {
-                    let _permit = s.acquire().await;
-                    match audit_url_target(&u, &f, &r, &c, render_chrome).await {
-                        Ok(rep) => BatchItem {
-                            url: u,
-                            ok: true,
-                            error: None,
-                            report: Some(rep),
-                        },
-                        Err(e) => BatchItem {
-                            url: u,
-                            ok: false,
-                            error: Some(e),
-                            report: None,
-                        },
-                    }
-                }));
+                handles.push((
+                    u.clone(),
+                    tokio::spawn(async move {
+                        let _permit = s.acquire().await;
+                        match audit_url_target(&u, &f, &r, &c, render_chrome).await {
+                            Ok(rep) => BatchItem {
+                                url: u,
+                                ok: true,
+                                error: None,
+                                panicked: false,
+                                report: Some(rep),
+                            },
+                            Err(e) => BatchItem {
+                                url: u,
+                                ok: false,
+                                error: Some(e),
+                                panicked: false,
+                                report: None,
+                            },
+                        }
+                    }),
+                ));
             }
 
             let mut items = Vec::with_capacity(handles.len());
-            for h in handles {
-                if let Ok(item) = h.await {
-                    items.push(item);
+            let mut join_errors = 0usize;
+            for (url, h) in handles {
+                match h.await {
+                    Ok(item) => items.push(item),
+                    // P2-07: a panicked/aborted task is recorded, never silently dropped.
+                    Err(join_err) => {
+                        join_errors += 1;
+                        items.push(BatchItem {
+                            url,
+                            ok: false,
+                            error: Some(format!("task join error: {join_err}")),
+                            panicked: true,
+                            report: None,
+                        });
+                    }
                 }
             }
             // Deterministic sort by URL
@@ -768,10 +940,7 @@ async fn main() -> ExitCode {
                         Verdict::Pass => summary.gate_pass += 1,
                         Verdict::Fail => summary.gate_fail += 1,
                     }
-                    if r.metrics.csr_empty_shell_suspected
-                        || r.metrics.script_ratio > 0.85
-                        || r.metrics.bvr.map(|b| b < 0.85).unwrap_or(false)
-                    {
+                    if is_csr_or_high_script(r) {
                         summary.csr_empty_shell_count += 1;
                     }
                     if !r.robots.blocked_search_bots.is_empty() {
@@ -816,10 +985,11 @@ async fn main() -> ExitCode {
                 }
             }
             println!(
-                "Batch complete: total={} ok={} err={} pass={} fail={} csr={} blocked_search={} no_jsonld={} valid_llms={}",
+                "Batch complete: total={} ok={} err={} join_err={} pass={} fail={} csr={} blocked_search={} no_jsonld={} valid_llms={}",
                 summary.total_urls,
                 summary.fetched_ok,
                 summary.fetch_errors,
+                join_errors,
                 summary.gate_pass,
                 summary.gate_fail,
                 summary.csr_empty_shell_count,
@@ -827,7 +997,109 @@ async fn main() -> ExitCode {
                 summary.missing_jsonld_sites,
                 summary.llms_txt_valid_sites
             );
+
+            // P2-10: never exit 0 when every target failed or any task panicked.
+            if summary.total_urls == 0 {
+                eprintln!("error: no URLs to scan in {}", urls_file.display());
+                return ExitCode::from(1);
+            }
+            if join_errors > 0 {
+                eprintln!("error: {join_errors} batch task(s) panicked or were cancelled");
+                return ExitCode::from(1);
+            }
+            if summary.fetched_ok == 0 {
+                eprintln!(
+                    "error: all {} targets failed ({} fetch errors)",
+                    summary.total_urls, summary.fetch_errors
+                );
+                return ExitCode::from(1);
+            }
+            // P2-10 --strict: any fetch failure or gate failure is a non-zero exit.
+            if strict && (summary.fetch_errors > 0 || summary.gate_fail > 0) {
+                eprintln!(
+                    "error: --strict: {} fetch error(s), {} gate failure(s)",
+                    summary.fetch_errors, summary.gate_fail
+                );
+                return ExitCode::from(2);
+            }
             ExitCode::SUCCESS
         }
+    }
+}
+
+/// Counts a page toward `CSR Empty Shell / >85% Script` strictly from `csr_empty_shell_suspected`
+/// or unrounded `script_bytes / raw_html_bytes > 0.85`, separating it from unrelated
+/// `G_NON_JS_VISIBILITY` failures such as sieve truncation or low BVR (R5-03).
+fn is_csr_or_high_script(report: &BotEyeReport) -> bool {
+    let exact_script_ratio = if report.metrics.raw_html_bytes == 0 {
+        0.0
+    } else {
+        report.metrics.script_bytes as f64 / report.metrics.raw_html_bytes as f64
+    };
+    report.metrics.csr_empty_shell_suspected || exact_script_ratio > 0.85
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_csr_or_high_script;
+    use boteye_core::{
+        AuditConfig, AuditInput, CrawlerRegistry, RobotsFetchOutcome, WorkerScratch, audit_page,
+    };
+
+    fn reg() -> CrawlerRegistry {
+        match CrawlerRegistry::embedded() {
+            Ok(r) => r,
+            Err(e) => panic!("embedded registry: {e}"),
+        }
+    }
+
+    #[test]
+    fn csr_batch_counter_uses_unrounded_script_ratio_and_excludes_non_csr_visibility_failures() {
+        let mut scratch = WorkerScratch::new();
+        let cfg = AuditConfig::default();
+
+        // 1) Non-CSR punctuation-only page: fails G_NON_JS_VISIBILITY, script_ratio=0, csr_empty_shell=false.
+        let punct = b"<html><body><main><p>!!! ??? ...</p></main></body></html>";
+        let punct_rep = match audit_page(
+            &AuditInput {
+                url: "https://example.com/punct",
+                target_path: "/punct",
+                http_status: 200,
+                raw_html: punct,
+                rendered_html: None,
+                robots_txt: None,
+                llms_txt_exists: Some(false),
+                llms_txt_content_type: None,
+                response_x_robots_tag: None,
+                response_vary: None,
+                response_content_signal: None,
+                robots_status: RobotsFetchOutcome::FetchedOrOptional,
+            },
+            &reg(),
+            &cfg,
+            &mut scratch,
+        ) {
+            Ok(r) => r,
+            Err(e) => panic!("audit punct: {e}"),
+        };
+        assert!(
+            punct_rep
+                .failed_gates
+                .iter()
+                .any(|g| g == "G_NON_JS_VISIBILITY")
+        );
+        assert!(!is_csr_or_high_script(&punct_rep));
+
+        // 2) Unrounded script_ratio = 85001 / 100000 = 0.85001 (> 0.85 despite round4 == 0.8500).
+        let mut high_script_rep = punct_rep;
+        high_script_rep.metrics.raw_html_bytes = 100_000;
+        high_script_rep.metrics.script_bytes = 85_001;
+        high_script_rep.metrics.script_ratio = 0.85;
+        assert!(is_csr_or_high_script(&high_script_rep));
+
+        // 3) Exact 0.85 must NOT exceed > 0.85.
+        let mut exact_85_rep = high_script_rep;
+        exact_85_rep.metrics.script_bytes = 85_000;
+        assert!(!is_csr_or_high_script(&exact_85_rep));
     }
 }
