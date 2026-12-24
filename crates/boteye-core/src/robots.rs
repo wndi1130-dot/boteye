@@ -81,6 +81,9 @@ pub struct ParsedRobots {
 /// - Longest matching pattern wins; Allow wins over Disallow on equal length
 /// - Supports '*' and trailing '$' wildcards
 pub fn parse_robots_groups(content: &str) -> ParsedRobots {
+    // Notepad and PowerShell prepend a UTF-8 BOM. Left in place, the first line reads as
+    // `\u{feff}User-agent: ...` and its Disallow rules vanish, turning a blocked site into a pass.
+    let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
     let mut groups: Vec<RobotsGroup> = Vec::new();
     let mut sitemaps: Vec<String> = Vec::new();
     let mut content_signals: BTreeMap<String, String> = BTreeMap::new();
@@ -545,6 +548,35 @@ Disallow: /private
                 .contains(&"OAI-SearchBot".to_string()),
             "prefix /private still blocks it"
         );
+    }
+
+    #[test]
+    fn utf8_bom_is_stripped_before_parsing() {
+        let plain = "\
+User-agent: OAI-SearchBot
+Disallow: /
+";
+        let with_bom = format!("\u{FEFF}{plain}");
+        assert_eq!(parse_robots_groups(plain), parse_robots_groups(&with_bom));
+
+        let Ok(reg) = CrawlerRegistry::embedded() else {
+            panic!("embedded registry must load");
+        };
+        let blocked = analyze_robots(Some(with_bom.as_str()), "/", &reg);
+        assert!(
+            blocked
+                .blocked_search_bots
+                .contains(&"OAI-SearchBot".to_string()),
+            "a BOM must not hide the first group's Disallow rule"
+        );
+
+        // Only one leading U+FEFF is removed: a second BOM, or one inside the body, keeps
+        // the current behavior of making that line unparseable.
+        let double = format!("\u{FEFF}\u{FEFF}{plain}");
+        assert_ne!(parse_robots_groups(plain), parse_robots_groups(&double));
+        let middle = "User-agent: GPTBot\n\u{FEFF}Disallow: /\n";
+        let parsed = parse_robots_groups(middle);
+        assert!(parsed.groups.iter().all(|g| g.rules.is_empty()));
     }
 
     #[test]

@@ -3,6 +3,13 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// A page that passes every gate on its own, so robots.txt alone decides the verdict.
+const PASSING_HTML: &str = "<!doctype html><html lang=\"en\"><head><title>BOM Fixture</title>\
+<script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Article\",\"headline\":\"BOM Fixture\"}</script>\
+</head><body><main><h1>BOM Fixture</h1>\
+<p>Deterministic non-JS crawler reachability gate benchmark: latency 12 ms, accuracy 99.4%, 1,250 documents verified in 2026. Zero unsafe code and bounded streaming memory under 128 MiB ensure stable CI execution across multilingual pages.</p>\
+</main></body></html>";
+
 /// Regression (`P1-21`): `boteye check` on a directory with no `.html/.htm` files is an
 /// operator error and must exit non-zero instead of vacuously reporting a pass.
 #[test]
@@ -40,6 +47,115 @@ fn check_on_empty_directory_exits_non_zero() {
     assert!(
         stderr.contains("no .html/.htm files found"),
         "expected explicit empty-directory diagnostic, got: {stderr}"
+    );
+}
+
+/// A UTF-8 BOM written by Notepad/PowerShell must not hide the first robots.txt group.
+/// Before the fix the BOM made `User-agent: OAI-SearchBot` unreadable and the directory passed.
+#[test]
+fn check_fails_on_bom_prefixed_robots_txt() {
+    let dir = std::env::temp_dir().join(format!(
+        "boteye-bom-robots-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        panic!("failed to create temp dir {}: {e}", dir.display());
+    }
+    let html = dir.join("index.html");
+    if let Err(e) = std::fs::write(&html, PASSING_HTML) {
+        panic!("write html: {e}");
+    }
+    let robots = "\u{FEFF}User-agent: OAI-SearchBot\nDisallow: /\n";
+    if let Err(e) = std::fs::write(dir.join("robots.txt"), robots.as_bytes()) {
+        panic!("write robots: {e}");
+    }
+
+    let bin: PathBuf = std::env::var_os("CARGO_BIN_EXE_boteye")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("CARGO_BIN_EXE_boteye must be set by cargo"));
+
+    let out = match Command::new(&bin).arg("check").arg(&dir).output() {
+        Ok(o) => o,
+        Err(e) => panic!("failed to run boteye binary: {e}"),
+    };
+
+    // Same robots.txt without the BOM, as the control.
+    if let Err(e) = std::fs::write(
+        dir.join("robots.txt"),
+        robots.trim_start_matches('\u{FEFF}'),
+    ) {
+        panic!("write robots: {e}");
+    }
+    let control = match Command::new(&bin).arg("check").arg(&dir).output() {
+        Ok(o) => o,
+        Err(e) => panic!("failed to run boteye binary: {e}"),
+    };
+
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "BOM-prefixed robots.txt must fail the gate; stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("G_ROBOTS_SEARCH_ACCESS"),
+        "expected G_ROBOTS_SEARCH_ACCESS in the report, got: {stdout}"
+    );
+    assert_eq!(
+        control.status.code(),
+        Some(2),
+        "control (no BOM) must agree; stdout={}",
+        String::from_utf8_lossy(&control.stdout)
+    );
+}
+
+/// PowerShell 5.1 `>` writes UTF-16, which is not valid UTF-8. `check` must abort (exit 1)
+/// rather than treat the undecodable robots.txt as a permissive one.
+#[test]
+fn check_aborts_on_utf16_robots_txt_with_encoding_hint() {
+    let dir = std::env::temp_dir().join(format!("boteye-utf16-robots-{}", std::process::id()));
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        panic!("failed to create temp dir {}: {e}", dir.display());
+    }
+    let html = dir.join("index.html");
+    if let Err(e) = std::fs::write(&html, PASSING_HTML) {
+        panic!("write html: {e}");
+    }
+    let mut bytes: Vec<u8> = vec![0xFF, 0xFE];
+    for unit in "User-agent: OAI-SearchBot\nDisallow: /\n".encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    if let Err(e) = std::fs::write(dir.join("robots.txt"), &bytes) {
+        panic!("write robots: {e}");
+    }
+
+    let bin: PathBuf = std::env::var_os("CARGO_BIN_EXE_boteye")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("CARGO_BIN_EXE_boteye must be set by cargo"));
+
+    let out = match Command::new(&bin).arg("check").arg(&dir).output() {
+        Ok(o) => o,
+        Err(e) => panic!("failed to run boteye binary: {e}"),
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "UTF-16 robots.txt must abort; stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("error reading") && stderr.contains("save it as UTF-8"),
+        "expected an encoding hint in stderr, got: {stderr}"
     );
 }
 
@@ -214,5 +330,230 @@ fn batch_empty_urls_exits_non_zero_and_mcp_handles_errors_explicitly() {
     assert!(
         txt.contains("Bot-Eye") || txt.contains("verdict") || txt.contains("PASS"),
         "txt={txt}"
+    );
+}
+
+/// Feeds newline-delimited JSON-RPC requests into `boteye mcp` over stdio and returns the
+/// parsed response lines in order.
+fn mcp_exchange(bin: &std::path::Path, requests: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = match Command::new(bin)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => panic!("spawn mcp: {e}"),
+    };
+    let mut payload = String::new();
+    for req in requests {
+        payload.push_str(&req.to_string());
+        payload.push('\n');
+    }
+    match child.stdin.as_mut() {
+        Some(stdin) => {
+            if let Err(e) = stdin.write_all(payload.as_bytes()) {
+                panic!("write mcp stdin: {e}");
+            }
+        }
+        None => panic!("mcp stdin missing"),
+    }
+    let out = match child.wait_with_output() {
+        Ok(o) => o,
+        Err(e) => panic!("wait mcp: {e}"),
+    };
+    let stdout = match std::str::from_utf8(&out.stdout) {
+        Ok(s) => s,
+        Err(e) => panic!("utf8 stdout: {e}"),
+    };
+    stdout
+        .lines()
+        .map(|l| match serde_json::from_str::<serde_json::Value>(l) {
+            Ok(v) => v,
+            Err(e) => panic!("json line {l}: {e}"),
+        })
+        .collect()
+}
+
+fn mcp_tool_call_text(resp: &serde_json::Value) -> String {
+    resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .to_string()
+}
+
+/// The MCP server must actually expose the tool names that `boteye mcp --help` and
+/// `skills/boteye-xray/SKILL.md` advertise; `boteye_check` used to answer -32601.
+#[test]
+fn mcp_tools_list_covers_documented_tool_names() {
+    let bin: PathBuf = std::env::var_os("CARGO_BIN_EXE_boteye")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("CARGO_BIN_EXE_boteye must be set by cargo"));
+
+    let help = match Command::new(&bin).args(["mcp", "--help"]).output() {
+        Ok(o) => o,
+        Err(e) => panic!("run boteye mcp --help: {e}"),
+    };
+    assert!(help.status.success(), "mcp --help must succeed");
+    let help_text = String::from_utf8_lossy(&help.stdout).into_owned();
+    let skill = match std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills/boteye-xray/SKILL.md"),
+    ) {
+        Ok(s) => s,
+        Err(e) => panic!("read SKILL.md: {e}"),
+    };
+
+    let mut documented: Vec<String> = Vec::new();
+    for text in [&help_text, &skill] {
+        for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if token.starts_with("boteye_") && token.len() > "boteye_".len() {
+                documented.push(token.to_string());
+            }
+        }
+    }
+    documented.sort();
+    documented.dedup();
+    assert!(
+        documented.contains(&"boteye_check".to_string())
+            && documented.contains(&"boteye_xray".to_string()),
+        "expected both tool names in the docs, got {documented:?}"
+    );
+
+    let resps = mcp_exchange(
+        &bin,
+        &[serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})],
+    );
+    assert_eq!(resps.len(), 1, "expected 1 response: {resps:?}");
+    let listed: Vec<String> = resps[0]["result"]["tools"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| t["name"].as_str())
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    for name in &documented {
+        assert!(
+            listed.contains(name),
+            "documented tool {name} is missing from tools/list: {listed:?}"
+        );
+    }
+}
+
+/// `tools/call boteye_check`: blocked directory -> fail, clean directory -> pass, missing
+/// directory -> isError, and a URL pointing at loopback still blocked by the SSRF guard.
+#[test]
+fn mcp_boteye_check_reports_fail_pass_and_error() {
+    let bin: PathBuf = std::env::var_os("CARGO_BIN_EXE_boteye")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("CARGO_BIN_EXE_boteye must be set by cargo"));
+
+    let root = std::env::temp_dir().join(format!(
+        "boteye-mcp-check-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let blocked_dir = root.join("blocked");
+    let clean_dir = root.join("clean");
+    let missing_dir = root.join("missing");
+    for d in [&blocked_dir, &clean_dir] {
+        if let Err(e) = std::fs::create_dir_all(d) {
+            panic!("mkdir {}: {e}", d.display());
+        }
+        if let Err(e) = std::fs::write(d.join("index.html"), PASSING_HTML) {
+            panic!("write html: {e}");
+        }
+    }
+    if let Err(e) = std::fs::write(
+        blocked_dir.join("robots.txt"),
+        "User-agent: OAI-SearchBot\nDisallow: /\n",
+    ) {
+        panic!("write robots: {e}");
+    }
+
+    let call = |id: u32, target: &str| {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": "boteye_check", "arguments": { "target": target } }
+        })
+    };
+    let resps = mcp_exchange(
+        &bin,
+        &[
+            call(1, &blocked_dir.to_string_lossy()),
+            call(2, &clean_dir.to_string_lossy()),
+            call(3, &missing_dir.to_string_lossy()),
+            call(4, "http://127.0.0.1:9/"),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "boteye_check", "arguments": { "target": "" } }
+            }),
+        ],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert_eq!(resps.len(), 5, "expected 5 responses: {resps:?}");
+
+    let blocked_text = mcp_tool_call_text(&resps[0]);
+    assert_ne!(resps[0]["result"]["isError"], true, "text={blocked_text}");
+    let blocked: serde_json::Value = match serde_json::from_str(&blocked_text) {
+        Ok(v) => v,
+        Err(e) => panic!("blocked summary json: {e} ({blocked_text})"),
+    };
+    assert_eq!(blocked["verdict"], "fail");
+    assert_eq!(blocked["checked"], 1);
+    assert_eq!(
+        blocked["failed"][0]["failed_gates"][0],
+        "G_ROBOTS_SEARCH_ACCESS"
+    );
+    assert!(
+        blocked["reports"].as_array().is_some_and(|a| a.len() == 1),
+        "failing reports must be inlined: {blocked}"
+    );
+    assert_eq!(blocked["omitted_reports"], 0);
+
+    let clean_text = mcp_tool_call_text(&resps[1]);
+    assert_ne!(resps[1]["result"]["isError"], true, "text={clean_text}");
+    let clean: serde_json::Value = match serde_json::from_str(&clean_text) {
+        Ok(v) => v,
+        Err(e) => panic!("clean summary json: {e} ({clean_text})"),
+    };
+    assert_eq!(clean["verdict"], "pass", "{clean}");
+    assert_eq!(clean["checked"], 1);
+    assert_eq!(clean["failed"].as_array().map(Vec::len), Some(0));
+    assert_eq!(clean["reports"].as_array().map(Vec::len), Some(0));
+
+    assert_eq!(
+        resps[2]["result"]["isError"], true,
+        "missing directory must be an error: {:?}",
+        resps[2]
+    );
+    assert!(
+        !mcp_tool_call_text(&resps[2]).is_empty(),
+        "isError must carry a reason"
+    );
+
+    // allow_local is never enabled from MCP, so a loopback URL stays blocked.
+    assert_eq!(
+        resps[3]["result"]["isError"], true,
+        "loopback URL must still be blocked: {:?}",
+        resps[3]
+    );
+    assert_eq!(
+        resps[4]["error"]["code"], -32602,
+        "empty target must be an invalid-params error: {:?}",
+        resps[4]
     );
 }

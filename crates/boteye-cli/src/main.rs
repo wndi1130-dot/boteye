@@ -272,6 +272,102 @@ async fn audit_url_target(
     audit_page(&input, registry, cfg, &mut scratch).map_err(|e| e.to_string())
 }
 
+/// Collects one report per target page. Shared by `boteye check` and the MCP `boteye_check`
+/// tool so both audit exactly the same set of pages. Every `Err` holds the full line the CLI
+/// prints to stderr before exiting 1.
+async fn collect_check_reports(
+    target: &str,
+    render_chrome: bool,
+    cfg: &AuditConfig,
+    allow_local: bool,
+    registry: &CrawlerRegistry,
+) -> Result<Vec<BotEyeReport>, String> {
+    let mut reports = Vec::new();
+    if target.starts_with("http://") || target.starts_with("https://") {
+        let fcfg = FetchConfig {
+            allow_local,
+            ..FetchConfig::default()
+        };
+        let fetcher = BoundedFetcher::new(fcfg).map_err(|e| format!("error: {e}"))?;
+        let report = audit_url_target(target, &fetcher, registry, cfg, render_chrome)
+            .await
+            .map_err(|e| format!("error: {e}"))?;
+        reports.push(report);
+        return Ok(reports);
+    }
+
+    let p = Path::new(target);
+    let mut scratch = WorkerScratch::new();
+    if !p.is_dir() {
+        let report = audit_local_file(p, None, None, registry, cfg, &mut scratch)
+            .map_err(|e| format!("error: {e}"))?;
+        reports.push(report);
+        return Ok(reports);
+    }
+
+    let robots_path = p.join("robots.txt");
+    // A missing robots.txt is optional (allow-all); any *other* I/O
+    // or UTF-8 error (permission denied, corrupt encoding) must abort
+    // instead of being masked as "no robots.txt".
+    let robots_str = match std::fs::read_to_string(&robots_path) {
+        Ok(s) => Some(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            // PowerShell 5.1 `>` writes UTF-16, which is not decodable as UTF-8.
+            let hint = if e.kind() == std::io::ErrorKind::InvalidData {
+                " -- save it as UTF-8"
+            } else {
+                ""
+            };
+            return Err(format!(
+                "error reading {}: {e}{hint}",
+                robots_path.display()
+            ));
+        }
+    };
+    let mut html_files: Vec<PathBuf> = Vec::new();
+    // P1-20: traversal errors must propagate instead of being silently dropped.
+    for entry in WalkDir::new(p) {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => return Err(format!("error walking {}: {e}", p.display())),
+        };
+        let fp = entry.into_path();
+        let is_html = fp.is_file()
+            && fp
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+                .unwrap_or(false);
+        if is_html {
+            html_files.push(fp);
+        }
+    }
+    // P1-21: zero HTML files is an operator error, never a vacuous pass.
+    if html_files.is_empty() {
+        return Err(format!(
+            "error: no .html/.htm files found under {}",
+            p.display()
+        ));
+    }
+    // Deterministic lexical ordering
+    html_files.sort();
+    for fp in html_files {
+        match audit_local_file(
+            &fp,
+            Some(p),
+            robots_str.as_deref(),
+            registry,
+            cfg,
+            &mut scratch,
+        ) {
+            Ok(r) => reports.push(r),
+            Err(e) => return Err(format!("error auditing {}: {e}", fp.display())),
+        }
+    }
+    Ok(reports)
+}
+
 fn render_output(reports: &[BotEyeReport], format: OutputFormat) -> Result<String, String> {
     match format {
         OutputFormat::Text => {
@@ -379,6 +475,102 @@ fn format_batch_markdown(summary: &BatchSummary) -> String {
     md
 }
 
+/// MCP `boteye_check`: runs the same gate as `boteye check` and returns a JSON summary.
+/// Only failing reports are inlined (capped) so a large build directory cannot flood the context.
+async fn run_mcp_check(id: &Value, args: &Value, registry: &CrawlerRegistry) -> Value {
+    const MAX_INLINE_REPORTS: usize = 20;
+    let invalid_params = |msg: String| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32602, "message": msg }
+        })
+    };
+
+    let Some(target) = args.get("target").and_then(Value::as_str) else {
+        return invalid_params("`target` is required and must be a string".to_string());
+    };
+    if target.trim().is_empty() {
+        return invalid_params("`target` must not be empty".to_string());
+    }
+    let expect: Vec<String> = args
+        .get("expect")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut cfg = AuditConfig {
+        expected_canaries: expect,
+        ..AuditConfig::default()
+    };
+    if let Some(v) = args.get("min_bvr").and_then(Value::as_f64) {
+        if let Err(e) = validate_threshold("min_bvr", v) {
+            return invalid_params(e);
+        }
+        cfg.min_bvr = v;
+    }
+    if let Some(v) = args.get("max_script_ratio").and_then(Value::as_f64) {
+        if let Err(e) = validate_threshold("max_script_ratio", v) {
+            return invalid_params(e);
+        }
+        cfg.max_script_ratio = v;
+    }
+
+    // `allow_local` stays false: MCP callers never get the localhost/private-IP bypass.
+    let reports = match collect_check_reports(target, false, &cfg, false, registry).await {
+        Ok(r) => r,
+        Err(e) => {
+            return json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "isError": true, "content": [{ "type": "text", "text": e.strip_prefix("error: ").unwrap_or(&e) }] }
+            });
+        }
+    };
+    if reports.is_empty() {
+        return json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "isError": true, "content": [{ "type": "text", "text": "no pages audited" }] }
+        });
+    }
+
+    let failing: Vec<&BotEyeReport> = reports
+        .iter()
+        .filter(|r| r.verdict != Verdict::Pass)
+        .collect();
+    let omitted = failing.len().saturating_sub(MAX_INLINE_REPORTS);
+    let failed: Vec<Value> = failing
+        .iter()
+        .map(|r| json!({ "url": r.url, "failed_gates": r.failed_gates }))
+        .collect();
+    let inline: Vec<&BotEyeReport> = failing.into_iter().take(MAX_INLINE_REPORTS).collect();
+    let verdict = if failed.is_empty() { "pass" } else { "fail" };
+    let summary = json!({
+        "verdict": verdict,
+        "checked": reports.len(),
+        "failed": failed,
+        "reports": inline,
+        "omitted_reports": omitted,
+    });
+    match serde_json::to_string_pretty(&summary) {
+        Ok(body) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "content": [{ "type": "text", "text": body }] }
+        }),
+        Err(e) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "isError": true, "content": [{ "type": "text", "text": format!("serialization error: {e}") }] }
+        }),
+    }
+}
+
 async fn run_mcp_stdio(registry: CrawlerRegistry) -> ExitCode {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
@@ -454,6 +646,20 @@ async fn run_mcp_stdio(registry: CrawlerRegistry) -> ExitCode {
                                 },
                                 "required": ["target"]
                             }
+                        },
+                        {
+                            "name": "boteye_check",
+                            "description": "Run the deterministic CI gate over a directory, an HTML file, or a URL and summarize pass/fail with the failed gates.",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "target": { "type": "string", "description": "Local directory, HTML file, or HTTP(S) URL" },
+                                    "expect": { "type": "array", "items": { "type": "string" }, "default": [] },
+                                    "min_bvr": { "type": "number", "description": "0.0..=1.0" },
+                                    "max_script_ratio": { "type": "number", "description": "0.0..=1.0" }
+                                },
+                                "required": ["target"]
+                            }
                         }
                     ]
                 }
@@ -513,6 +719,8 @@ async fn run_mcp_stdio(registry: CrawlerRegistry) -> ExitCode {
                             "result": { "isError": true, "content": [{ "type": "text", "text": e }] }
                         })),
                     }
+                } else if tool_name == "boteye_check" {
+                    Some(run_mcp_check(&id, &args, &registry).await)
                 } else {
                     Some(json!({
                         "jsonrpc": "2.0",
@@ -697,98 +905,16 @@ async fn main() -> ExitCode {
                 expected_canaries: expect,
                 ..AuditConfig::default()
             };
-            let mut reports = Vec::new();
-            if target.starts_with("http://") || target.starts_with("https://") {
-                let fcfg = FetchConfig {
-                    allow_local,
-                    ..FetchConfig::default()
-                };
-                let fetcher = match BoundedFetcher::new(fcfg) {
-                    Ok(f) => f,
+            let reports =
+                match collect_check_reports(&target, render_chrome, &cfg, allow_local, &registry)
+                    .await
+                {
+                    Ok(r) => r,
                     Err(e) => {
-                        eprintln!("error: {e}");
+                        eprintln!("{e}");
                         return ExitCode::from(1);
                     }
                 };
-                match audit_url_target(&target, &fetcher, &registry, &cfg, render_chrome).await {
-                    Ok(r) => reports.push(r),
-                    Err(e) => {
-                        eprintln!("error: {e}");
-                        return ExitCode::from(1);
-                    }
-                }
-            } else {
-                let p = Path::new(&target);
-                let mut scratch = WorkerScratch::new();
-                if p.is_dir() {
-                    let robots_path = p.join("robots.txt");
-                    // A missing robots.txt is optional (allow-all); any *other* I/O
-                    // or UTF-8 error (permission denied, corrupt encoding) must abort
-                    // instead of being masked as "no robots.txt".
-                    let robots_str = match std::fs::read_to_string(&robots_path) {
-                        Ok(s) => Some(s),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                        Err(e) => {
-                            eprintln!("error reading {}: {e}", robots_path.display());
-                            return ExitCode::from(1);
-                        }
-                    };
-                    let mut html_files: Vec<PathBuf> = Vec::new();
-                    // P1-20: traversal errors must propagate instead of being silently dropped.
-                    for entry in WalkDir::new(p) {
-                        let entry = match entry {
-                            Ok(e) => e,
-                            Err(e) => {
-                                eprintln!("error walking {}: {e}", p.display());
-                                return ExitCode::from(1);
-                            }
-                        };
-                        let fp = entry.into_path();
-                        let is_html = fp.is_file()
-                            && fp
-                                .extension()
-                                .and_then(|e| e.to_str())
-                                .map(|e| {
-                                    e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm")
-                                })
-                                .unwrap_or(false);
-                        if is_html {
-                            html_files.push(fp);
-                        }
-                    }
-                    // P1-21: zero HTML files is an operator error, never a vacuous pass.
-                    if html_files.is_empty() {
-                        eprintln!("error: no .html/.htm files found under {}", p.display());
-                        return ExitCode::from(1);
-                    }
-                    // Deterministic lexical ordering
-                    html_files.sort();
-                    for fp in html_files {
-                        match audit_local_file(
-                            &fp,
-                            Some(p),
-                            robots_str.as_deref(),
-                            &registry,
-                            &cfg,
-                            &mut scratch,
-                        ) {
-                            Ok(r) => reports.push(r),
-                            Err(e) => {
-                                eprintln!("error auditing {}: {e}", fp.display());
-                                return ExitCode::from(1);
-                            }
-                        }
-                    }
-                } else {
-                    match audit_local_file(p, None, None, &registry, &cfg, &mut scratch) {
-                        Ok(r) => reports.push(r),
-                        Err(e) => {
-                            eprintln!("error: {e}");
-                            return ExitCode::from(1);
-                        }
-                    }
-                }
-            }
 
             if reports.is_empty() {
                 eprintln!("error: no pages audited; refusing to exit 0 vacuously");
