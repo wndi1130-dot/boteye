@@ -25,6 +25,11 @@ pub struct RuleNode {
     pub kill_condition: &'static str,
 }
 
+/// Canonical ID of the anti-cloaking equivalence gate (`G_ANTI_CLOAKING_EQUIVALENCE`).
+/// Metrics MUST reference this constant instead of a free-floating string so the gate and
+/// the ontology can never drift apart.
+pub const G_ANTI_CLOAKING_EQUIVALENCE: &str = "G_ANTI_CLOAKING_EQUIVALENCE";
+
 /// Canonical Domain Friction Ontology locking all boteye gates and preventing double-counting (I-Part).
 pub fn canonical_rules() -> Vec<RuleNode> {
     vec![
@@ -83,6 +88,14 @@ pub fn canonical_rules() -> Vec<RuleNode> {
             prevents: "Prompt injection or hidden LLM keyword stuffing inside display:none/aria-hidden",
             rationale: "Chesterton Fence C2: hidden LLM directives trigger spam penalties and reputational collapse.",
             kill_condition: "Never demoted.",
+        },
+        RuleNode {
+            id: G_ANTI_CLOAKING_EQUIVALENCE,
+            class: RuleClass::LoadBearing,
+            metric_owner: "visibility.anti_cloaking_equivalence",
+            prevents: "Cloaking: FactAtoms shown to the human DOM but withheld from the raw bot-eye HTML",
+            rationale: "Soundness G1 requires F(rendered human DOM) ⊆ F(raw HTML); any phantom atom means the crawler sees less than the user.",
+            kill_condition: "Never demoted while anti-cloaking enforcement is a ranking and trust prerequisite.",
         },
         RuleNode {
             id: "E_LLMSTXT_V21",
@@ -151,5 +164,21 @@ mod tests {
         let h2 = verified_ruleset_hash();
         assert!(h1.is_ok());
         assert_eq!(h1, h2);
+    }
+
+    #[test]
+    fn anti_cloaking_gate_is_registered_in_canonical_rules() {
+        let rules = canonical_rules();
+        let rule = rules
+            .iter()
+            .find(|r| r.id == G_ANTI_CLOAKING_EQUIVALENCE)
+            .unwrap_or_else(|| panic!("{G_ANTI_CLOAKING_EQUIVALENCE} must be canonical"));
+        assert_eq!(rule.class, RuleClass::LoadBearing);
+        assert_eq!(rule.metric_owner, "visibility.anti_cloaking_equivalence");
+        // I-Part: exactly one owner, no duplicate IDs.
+        let owners: BTreeSet<_> = rules.iter().map(|r| r.metric_owner).collect();
+        assert_eq!(owners.len(), rules.len());
+        let ids: BTreeSet<_> = rules.iter().map(|r| r.id).collect();
+        assert_eq!(ids.len(), rules.len());
     }
 }

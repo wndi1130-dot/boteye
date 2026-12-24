@@ -97,24 +97,47 @@ impl CrawlerRegistry {
     }
 }
 
-/// Converts YYYY-MM-DD to days since Unix epoch (Howard Hinnant civil-to-days algorithm).
+/// Converts strict `YYYY-MM-DD` to days since Unix epoch (Howard Hinnant civil-to-days algorithm).
+/// Rejects malformed component widths (e.g. `2026-2-1`) and integer truncation overflow (e.g. `4294967298`).
 pub fn parse_iso_date_days(s: &str) -> Result<i64, RegistryError> {
-    let mut parts = s.trim().split('-');
-    let y: i64 = parts
+    let trimmed = s.trim();
+    let mut parts = trimmed.split('-');
+    let y_str = parts
         .next()
-        .and_then(|v| v.parse().ok())
         .ok_or_else(|| RegistryError::InvalidDate(s.to_string()))?;
-    let m: i64 = parts
+    let m_str = parts
         .next()
-        .and_then(|v| v.parse().ok())
         .ok_or_else(|| RegistryError::InvalidDate(s.to_string()))?;
-    let d: i64 = parts
+    let d_str = parts
         .next()
-        .and_then(|v| v.parse().ok())
         .ok_or_else(|| RegistryError::InvalidDate(s.to_string()))?;
-    if parts.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+    if parts.next().is_some()
+        || y_str.len() != 4
+        || m_str.len() != 2
+        || d_str.len() != 2
+        || !y_str.bytes().all(|b| b.is_ascii_digit())
+        || !m_str.bytes().all(|b| b.is_ascii_digit())
+        || !d_str.bytes().all(|b| b.is_ascii_digit())
+    {
         return Err(RegistryError::InvalidDate(s.to_string()));
     }
+    let y_u32: u32 = y_str
+        .parse()
+        .map_err(|_| RegistryError::InvalidDate(s.to_string()))?;
+    let m_u32: u32 = m_str
+        .parse()
+        .map_err(|_| RegistryError::InvalidDate(s.to_string()))?;
+    let d_u32: u32 = d_str
+        .parse()
+        .map_err(|_| RegistryError::InvalidDate(s.to_string()))?;
+    if !(1..=9999).contains(&y_u32)
+        || !crate::fact_atom::is_valid_calendar_date(y_u32, m_u32, d_u32)
+    {
+        return Err(RegistryError::InvalidDate(s.to_string()));
+    }
+    let y = i64::from(y_u32);
+    let m = i64::from(m_u32);
+    let d = i64::from(d_u32);
     let y_adj = if m <= 2 { y - 1 } else { y };
     let era = if y_adj >= 0 {
         y_adj / 400
@@ -164,5 +187,12 @@ mod tests {
         assert!(fresh.is_empty());
         let stale = reg.check_staleness("2027-04-01").ok().unwrap_or_default();
         assert_eq!(stale.len(), reg.crawlers.len());
+        // R5-01: reject non-YYYY-MM-DD widths and u32 overflow truncation (`4294967298 as u32 == 2`).
+        for bad in ["2026-4294967298-01", "2026-2-1", "2026-02-31", "0000-01-01"] {
+            assert!(
+                parse_iso_date_days(bad).is_err(),
+                "expected invalid date error for {bad:?}"
+            );
+        }
     }
 }

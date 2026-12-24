@@ -183,6 +183,8 @@ pub fn audit_entity_graph(
     }
 
     // O5 / G8: Ground visible literals (headline, text, price) against visible page + title/meta.
+    // Fold Unicode MINUS SIGN (`\u{2212}`) to ASCII `-` so signed negative numbers like `−99 USD`
+    // can never ground positive `"price": 99`.
     let mut ground_corpus = normalize_text(visible_text);
     if let Some(t) = title {
         ground_corpus.push(' ');
@@ -192,23 +194,15 @@ pub fn audit_entity_graph(
         ground_corpus.push(' ');
         ground_corpus.push_str(&normalize_text(d));
     }
+    let ground_corpus = ground_corpus.replace('\u{2212}', "-");
 
     let mut ungrounded_literals = Vec::new();
     for node in &nodes {
-        for key in ["headline", "text", "price"] {
-            if let Some(val) = node.get(key) {
-                let s = match val {
-                    Value::String(s) => s.clone(),
-                    Value::Number(n) => n.to_string(),
-                    _ => continue,
-                };
-                let norm_val = normalize_text(&s);
-                if norm_val.chars().count() >= 4 && !ground_corpus.contains(&norm_val) {
-                    let preview: String = s.chars().take(80).collect();
-                    ungrounded_literals.push(format!("{key}: \"{preview}\""));
-                }
-            }
-        }
+        audit_value_grounding(
+            &Value::Object(node.clone()),
+            &ground_corpus,
+            &mut ungrounded_literals,
+        );
     }
 
     EntityGraphAudit {
@@ -221,6 +215,154 @@ pub fn audit_entity_graph(
         type_conflicts,
         ungrounded_literals,
         deprecated_types: deprecated_set.into_iter().collect(),
+    }
+}
+
+/// True when `needle` occurs in `corpus` without being embedded inside a longer
+/// word/number token, signed number (`-99 USD` for `99`), or decimal/thousands run (`0.99`, `1,099`),
+/// while still allowing trailing sentence/clause punctuation (`Price: 99.`, `99, excluding tax`).
+fn contains_bounded_token(corpus: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut search_from = 0usize;
+    while let Some(rel) = corpus[search_from..].find(needle) {
+        let start = search_from + rel;
+        let end = start + needle.len();
+        let before_prev = corpus[..start].chars().rev().nth(1);
+        let before_ok = match corpus[..start].chars().next_back() {
+            Some(c) if c.is_alphanumeric() || c == '_' => false,
+            Some('.') => needle.starts_with('.'),
+            Some(',') => !before_prev.is_some_and(|p| p.is_ascii_digit()),
+            Some('-' | '+') => needle.starts_with('-') || needle.starts_with('+'),
+            _ => true,
+        };
+        let after_ok = match corpus[end..].chars().next() {
+            Some(c) if c.is_alphanumeric() || c == '_' => false,
+            Some(c @ ('.' | ',')) => !corpus[end + c.len_utf8()..]
+                .chars()
+                .next()
+                .is_some_and(|n| n.is_ascii_digit()),
+            _ => true,
+        };
+        if before_ok && after_ok {
+            return true;
+        }
+        // Advance by one whole char to stay on a UTF-8 boundary.
+        search_from = start
+            + corpus[start..]
+                .chars()
+                .next()
+                .map(char::len_utf8)
+                .unwrap_or(1);
+    }
+    false
+}
+
+/// True when `s` is a bare numeric literal (digits plus sign/decimal/comma separators).
+fn is_numeric_literal(s: &str) -> bool {
+    s.chars().any(|c| c.is_ascii_digit())
+        && s.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+'))
+}
+
+/// Checks non-alphanumeric boundaries around a multi-word phrase match (`"us dollar"`).
+fn contains_bounded_phrase(corpus: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut from = 0usize;
+    while from < corpus.len() {
+        let Some(rel) = corpus[from..].find(needle) else {
+            return false;
+        };
+        let start = from + rel;
+        let end = start + needle.len();
+        let left_ok =
+            !matches!(corpus[..start].chars().next_back(), Some(c) if c.is_alphanumeric());
+        let right_ok = !matches!(corpus[end..].chars().next(), Some(c) if c.is_alphanumeric());
+        if left_ok && right_ok {
+            return true;
+        }
+        let Some(ch) = corpus[start..].chars().next() else {
+            return false;
+        };
+        from = start + ch.len_utf8();
+    }
+    false
+}
+
+/// Grounds numeric literals and `priceCurrency` codes against token/phrase boundaries so
+/// `99 XUSD` never grounds `priceCurrency: "USD"`, and `-99` / `−99` never grounds `price: 99`.
+fn grounds_for_key(corpus: &str, needle: &str, key: &str) -> bool {
+    if is_numeric_literal(needle) {
+        contains_bounded_token(corpus, needle)
+    } else if key == "priceCurrency" {
+        if !needle.chars().any(char::is_whitespace) {
+            contains_bounded_token(corpus, needle)
+        } else {
+            contains_bounded_phrase(corpus, needle)
+        }
+    } else {
+        corpus.contains(needle)
+    }
+}
+
+/// Recursively grounds every nested entity literal (`offers.price`, `author.name`,
+/// `mainEntity.*`, arrays thereof) against the visible-text corpus. Numeric literals
+/// such as `price: 99` are NOT exempted by length: `"99"` must appear in visible text
+/// as a standalone token, so `199 USD` and `1999년` never ground it.
+fn audit_value_grounding(val: &Value, corpus: &str, out: &mut Vec<String>) {
+    match val {
+        Value::Object(map) => {
+            for (key, child) in map {
+                if key == "@context" || key == "@id" || key == "@type" {
+                    continue;
+                }
+                if matches!(
+                    key.as_str(),
+                    "headline" | "text" | "name" | "description" | "price" | "priceCurrency"
+                ) {
+                    let issue = match child {
+                        Value::String(s) => {
+                            let norm = normalize_text(s).replace('\u{2212}', "-");
+                            // Numeric prices are never exempted by length; other keys ignore
+                            // 1-char enum-like noise. Empty values are not assertions.
+                            let min_len = if key == "price" { 1 } else { 2 };
+                            if norm.chars().count() >= min_len
+                                && !grounds_for_key(corpus, &norm, key)
+                            {
+                                let preview: String = s.chars().take(80).collect();
+                                Some(format!("{key}: \"{preview}\""))
+                            } else {
+                                None
+                            }
+                        }
+                        Value::Number(n) => {
+                            let s = n.to_string();
+                            if !grounds_for_key(corpus, &s, key) {
+                                Some(format!("{key}: \"{s}\""))
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(i) = issue
+                        && !out.contains(&i)
+                    {
+                        out.push(i);
+                    }
+                }
+                audit_value_grounding(child, corpus, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                audit_value_grounding(item, corpus, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -264,6 +406,151 @@ mod tests {
         );
         assert_eq!(audit.dangling_refs, vec!["https://ex.com/#missing-author"]);
         assert_eq!(audit.ungrounded_literals.len(), 1);
+    }
+
+    #[test]
+    fn grounds_nested_offer_price_and_author_name() {
+        let block = r#"{
+            "@context": "https://schema.org",
+            "@type": "Product",
+            "name": "Widget",
+            "offers": {"@type": "Offer", "price": "99", "priceCurrency": "USD"},
+            "author": {"@type": "Person", "name": "Jane Kim"}
+        }"#;
+        // "99" is absent from visible text -> must be reported (no short-number exemption).
+        let audit = audit_entity_graph(
+            &[block.to_string()],
+            "Widget widget on sale. Jane Kim reviews.",
+            Some("Widget"),
+            None,
+        );
+        assert!(
+            audit
+                .ungrounded_literals
+                .iter()
+                .any(|u| u.starts_with("price:")),
+            "{:?}",
+            audit.ungrounded_literals
+        );
+        assert!(
+            !audit
+                .ungrounded_literals
+                .iter()
+                .any(|u| u.starts_with("name:")),
+            "grounded names must not be flagged: {:?}",
+            audit.ungrounded_literals
+        );
+        // When the price and currency ARE visible, nested grounding passes.
+        let ok = audit_entity_graph(
+            &[block.to_string()],
+            "Widget costs 99 USD. Jane Kim wrote this.",
+            Some("Widget"),
+            None,
+        );
+        assert!(
+            ok.ungrounded_literals.is_empty(),
+            "{:?}",
+            ok.ungrounded_literals
+        );
+    }
+
+    #[test]
+    fn numeric_grounding_requires_token_boundaries() {
+        let block = r#"{
+            "@context": "https://schema.org",
+            "@type": "Product",
+            "name": "Widget",
+            "offers": {"@type": "Offer", "price": "99", "priceCurrency": "USD"}
+        }"#;
+        // `99` must NOT be grounded by `199 USD` or by `1999년`.
+        let usd = audit_entity_graph(
+            &[block.to_string()],
+            "Widget sold for 199 USD in our shop.",
+            Some("Widget"),
+            None,
+        );
+        assert!(
+            usd.ungrounded_literals
+                .iter()
+                .any(|u| u.starts_with("price:")),
+            "\"99\" must not match inside \"199 USD\": {:?}",
+            usd.ungrounded_literals
+        );
+        let korean = audit_entity_graph(
+            &[block.to_string()],
+            "Widget 제품은 1999년부터 판매되었습니다.",
+            Some("Widget"),
+            None,
+        );
+        assert!(
+            korean
+                .ungrounded_literals
+                .iter()
+                .any(|u| u.starts_with("price:")),
+            "\"99\" must not match inside \"1999년\": {:?}",
+            korean.ungrounded_literals
+        );
+        // `-99 USD`, `99.5 USD`, `99,000 USD`, `0.99`, `1,099` must NOT ground `99`.
+        for fake in [
+            "Widget sold for -99 USD today.",
+            "Widget costs 99.5 USD.",
+            "Widget costs 99,000 USD.",
+            "Widget discount is 0.99 USD.",
+            "Widget price is 1,099 USD.",
+        ] {
+            let rej = audit_entity_graph(&[block.to_string()], fake, Some("Widget"), None);
+            assert!(
+                rej.ungrounded_literals
+                    .iter()
+                    .any(|u| u.starts_with("price:")),
+                "\"99\" must not match inside {fake:?}: {:?}",
+                rej.ungrounded_literals
+            );
+        }
+        // A standalone token (even followed by sentence/clause punctuation) DOES ground the literal.
+        for valid in [
+            "Widget costs 99 USD today.",
+            "Price (USD): 99.",
+            "USD rate: 99, excluding tax",
+        ] {
+            let standalone = audit_entity_graph(&[block.to_string()], valid, Some("Widget"), None);
+            assert!(
+                standalone.ungrounded_literals.is_empty(),
+                "standalone \"99\" in {valid:?} must ground the price: {:?}",
+                standalone.ungrounded_literals
+            );
+        }
+
+        // R4-01: priceCurrency must require token boundaries (`99 XUSD` must NOT ground `USD`),
+        // and Unicode minus `−99 USD` must NOT ground positive `price: 99`.
+        let xusd = audit_entity_graph(
+            &[block.to_string()],
+            "Widget costs 99 XUSD.",
+            Some("Widget"),
+            None,
+        );
+        assert!(
+            xusd.ungrounded_literals
+                .iter()
+                .any(|u| u.contains("priceCurrency")),
+            "\"99 XUSD\" must not ground priceCurrency \"USD\": {:?}",
+            xusd.ungrounded_literals
+        );
+
+        let uminus = audit_entity_graph(
+            &[block.to_string()],
+            "Widget adjustment \u{2212}99 USD today.",
+            Some("Widget"),
+            None,
+        );
+        assert!(
+            uminus
+                .ungrounded_literals
+                .iter()
+                .any(|u| u.contains("price: \"99\"")),
+            "Unicode minus \u{2212}99 must not ground positive price 99: {:?}",
+            uminus.ungrounded_literals
+        );
     }
 
     #[test]
