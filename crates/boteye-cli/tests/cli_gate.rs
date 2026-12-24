@@ -517,24 +517,26 @@ fn mcp_boteye_check_reports_fail_pass_and_error() {
                 "method": "tools/call",
                 "params": { "name": "boteye_check", "arguments": { "target": "" } }
             }),
-            mistyped(6, "min_bvr", "0.99".into()),
+            // No Chrome render runs here, so a BVR floor could never fail: refuse it.
+            mistyped(6, "min_bvr", 1.0.into()),
             mistyped(7, "max_script_ratio", 1.5.into()),
             mistyped(8, "expect", "one fact".into()),
             call(9, &many_dir.to_string_lossy()),
+            mistyped(10, "render_chrome", true.into()),
         ],
     );
     let _ = std::fs::remove_dir_all(&root);
 
-    assert_eq!(resps.len(), 9, "expected 9 responses: {resps:?}");
-    for refused in &resps[5..8] {
+    assert_eq!(resps.len(), 10, "expected 10 responses: {resps:?}");
+    for refused in resps[5..8].iter().chain(&resps[9..]) {
         assert_eq!(refused["error"]["code"], -32602, "{refused}");
     }
-    let many: serde_json::Value =
-        serde_json::from_str(&mcp_tool_call_text(&resps[8])).unwrap_or_default();
+    let many_text = mcp_tool_call_text(&resps[8]);
+    assert!(many_text.len() < 20_000, "{} bytes", many_text.len());
+    let many: serde_json::Value = serde_json::from_str(&many_text).unwrap_or_default();
     assert_eq!(many["failed_count"], 25);
     assert_eq!(many["failed"].as_array().map(Vec::len), Some(20));
-    assert_eq!(many["reports"].as_array().map(Vec::len), Some(20));
-    assert_eq!(many["omitted_reports"], 5);
+    assert_eq!(many["omitted_pages"], 5);
 
     let blocked_text = mcp_tool_call_text(&resps[0]);
     assert_ne!(resps[0]["result"]["isError"], true, "text={blocked_text}");
@@ -549,10 +551,12 @@ fn mcp_boteye_check_reports_fail_pass_and_error() {
         "G_ROBOTS_SEARCH_ACCESS"
     );
     assert!(
-        blocked["reports"].as_array().is_some_and(|a| a.len() == 1),
-        "failing reports must be inlined: {blocked}"
+        blocked["failed"][0]["gates"][0]["observed"]
+            .as_str()
+            .is_some_and(|text| text.contains("blocked")),
+        "a failed gate must say what was observed: {blocked}"
     );
-    assert_eq!(blocked["omitted_reports"], 0);
+    assert_eq!(blocked["omitted_pages"], 0);
 
     let clean_text = mcp_tool_call_text(&resps[1]);
     assert_ne!(resps[1]["result"]["isError"], true, "text={clean_text}");
@@ -563,7 +567,6 @@ fn mcp_boteye_check_reports_fail_pass_and_error() {
     assert_eq!(clean["verdict"], "pass", "{clean}");
     assert_eq!(clean["checked"], 1);
     assert_eq!(clean["failed"].as_array().map(Vec::len), Some(0));
-    assert_eq!(clean["reports"].as_array().map(Vec::len), Some(0));
 
     assert_eq!(
         resps[2]["result"]["isError"], true,

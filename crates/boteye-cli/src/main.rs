@@ -476,9 +476,11 @@ fn format_batch_markdown(summary: &BatchSummary) -> String {
 }
 
 /// MCP `boteye_check`: runs the same gate as `boteye check` and returns a JSON summary.
-/// Only failing reports are inlined (capped) so a large build directory cannot flood the context.
+/// Lists the failed gates of at most `MAX_FAILED_PAGES` pages, without evidence or full reports, so a
+/// large build directory cannot flood the context.
 async fn run_mcp_check(id: &Value, args: &Value, registry: &CrawlerRegistry) -> Value {
-    const MAX_INLINE_REPORTS: usize = 20;
+    const MAX_FAILED_PAGES: usize = 20;
+    const MAX_OBSERVED_CHARS: usize = 200;
     let invalid_params = |msg: String| {
         json!({
             "jsonrpc": "2.0",
@@ -493,7 +495,20 @@ async fn run_mcp_check(id: &Value, args: &Value, registry: &CrawlerRegistry) -> 
     if target.trim().is_empty() {
         return invalid_params("`target` must not be empty".to_string());
     }
-    // A value of the wrong type is refused: ignoring it would run a weaker gate than asked for.
+    // Anything not understood is refused: ignoring it would run a weaker gate than asked for.
+    if args.get("min_bvr").is_some() {
+        return invalid_params(
+            "`min_bvr` needs a Chrome render, which this tool does not run; use `boteye xray <url> --render-chrome`"
+                .to_string(),
+        );
+    }
+    let known = ["target", "expect", "max_script_ratio"];
+    if let Some(name) = args
+        .as_object()
+        .and_then(|map| map.keys().find(|key| !known.contains(&key.as_str())))
+    {
+        return invalid_params(format!("unknown argument `{name}`"));
+    }
     let mut cfg = AuditConfig::default();
     if let Some(v) = args.get("expect") {
         let Ok(expect) = serde_json::from_value(v.clone()) else {
@@ -501,18 +516,14 @@ async fn run_mcp_check(id: &Value, args: &Value, registry: &CrawlerRegistry) -> 
         };
         cfg.expected_canaries = expect;
     }
-    for (name, slot) in [
-        ("min_bvr", &mut cfg.min_bvr),
-        ("max_script_ratio", &mut cfg.max_script_ratio),
-    ] {
-        let Some(v) = args.get(name) else { continue };
+    if let Some(v) = args.get("max_script_ratio") {
         let Some(v) = v.as_f64() else {
-            return invalid_params(format!("`{name}` must be a number"));
+            return invalid_params("`max_script_ratio` must be a number".to_string());
         };
-        if let Err(e) = validate_threshold(name, v) {
+        if let Err(e) = validate_threshold("max_script_ratio", v) {
             return invalid_params(e);
         }
-        *slot = v;
+        cfg.max_script_ratio = v;
     }
 
     // `allow_local` stays false: MCP callers never get the localhost/private-IP bypass.
@@ -538,19 +549,29 @@ async fn run_mcp_check(id: &Value, args: &Value, registry: &CrawlerRegistry) -> 
         .iter()
         .filter(|r| r.verdict != Verdict::Pass)
         .collect();
-    let inline = &failing[..failing.len().min(MAX_INLINE_REPORTS)];
-    let failed: Vec<Value> = inline
+    let failed: Vec<Value> = failing
         .iter()
-        .map(|r| json!({ "url": r.url, "failed_gates": r.failed_gates }))
+        .take(MAX_FAILED_PAGES)
+        .map(|r| {
+            let gates: Vec<Value> = r
+                .gates
+                .iter()
+                .filter(|gate| !gate.passed)
+                .map(|gate| {
+                    let observed: String = gate.observed.chars().take(MAX_OBSERVED_CHARS).collect();
+                    json!({ "id": gate.id, "observed": observed, "threshold": gate.threshold })
+                })
+                .collect();
+            json!({ "url": r.url, "failed_gates": r.failed_gates, "gates": gates })
+        })
         .collect();
     let verdict = if failing.is_empty() { "pass" } else { "fail" };
     let summary = json!({
         "verdict": verdict,
         "checked": reports.len(),
         "failed_count": failing.len(),
+        "omitted_pages": failing.len() - failed.len(),
         "failed": failed,
-        "reports": inline,
-        "omitted_reports": failing.len() - inline.len(),
     });
     match serde_json::to_string_pretty(&summary) {
         Ok(body) => json!({
@@ -650,10 +671,10 @@ async fn run_mcp_stdio(registry: CrawlerRegistry) -> ExitCode {
                                 "properties": {
                                     "target": { "type": "string", "description": "Local directory, HTML file, or HTTP(S) URL" },
                                     "expect": { "type": "array", "items": { "type": "string" }, "default": [] },
-                                    "min_bvr": { "type": "number", "description": "0.0..=1.0" },
                                     "max_script_ratio": { "type": "number", "description": "0.0..=1.0" }
                                 },
-                                "required": ["target"]
+                                "required": ["target"],
+                                "additionalProperties": false
                             }
                         }
                     ]
