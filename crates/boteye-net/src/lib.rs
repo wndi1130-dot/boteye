@@ -484,7 +484,13 @@ async fn resolve_and_validate(
     allow_local: bool,
     deadline: Instant,
 ) -> Result<Vec<SocketAddr>, FetchError> {
-    if let Ok(ip) = host.parse::<IpAddr>() {
+    // `Url::host_str` keeps the brackets of an IPv6 literal. Windows resolves them,
+    // glibc does not, so parse the bare address instead of asking the resolver.
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(ip) = bare.parse::<IpAddr>() {
         if !allow_local && is_disallowed_ip(ip) {
             return Err(FetchError::SsrfBlocked {
                 host: host.to_string(),
@@ -1379,6 +1385,24 @@ mod tests {
             "private target must be 403 when loopback mode is off, got {blocked_text:?}"
         );
         strict.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn bracketed_ipv6_literals_never_reach_the_resolver() {
+        for host in ["[::1]", "[::ffff:7f00:1]", "[fd00::1]"] {
+            let res = resolve_and_validate(host, 80, false, deadline_in(1)).await;
+            assert!(
+                matches!(res, Err(FetchError::SsrfBlocked { .. })),
+                "{host} should be blocked, got {res:?}"
+            );
+        }
+        // An expired deadline proves that a public literal needs no lookup.
+        let public =
+            resolve_and_validate("[2606:4700:4700::1111]", 443, false, Instant::now()).await;
+        assert!(
+            matches!(&public, Ok(addrs) if addrs.len() == 1 && addrs[0].port() == 443),
+            "public IPv6 literal should resolve to itself, got {public:?}"
+        );
     }
 
     #[tokio::test]
